@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>09 · 可观测性与中间件 · NeMo Agent Toolkit</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="09">
+<div class="progress"><i></i></div>
+<button class="menu-btn" aria-label="目录"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#12171c" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="scrim"></div>
+
+<main>
+<div class="wrap">
+  <header class="page-head">
+    <div class="crumb">模块 <b>09</b> / 可观测与优化</div>
+    <h1>可观测性与中间件</h1>
+    <p class="lede">两个"横切"机制：一个从外面看（遥测导出），一个在中间插（中间件拦截）。前者解决"出了问题怎么查"，后者解决"每个函数都要写一遍的重试、超时、缓存、审批"。</p>
+    <div class="tags"><span class="tag">Telemetry</span><span class="tag">Exporter</span><span class="tag">Middleware</span><span class="tag">Circuit Breaker</span></div>
+  </header>
+
+  <article class="prose">
+
+    <h2>可观测性：事件流 + 多导出器</h2>
+
+    <p>架构是事件驱动的：<code>IntermediateStepManager</code> 把工作流事件发布到一条响应式流上，多个 telemetry exporter <b>并发异步</b>消费同一条流。所以"同时接三个观测平台"是一等公民，不是 hack。</p>
+
+    <div class="diagram">
+      <div class="flow">
+        <span class="node k">Workflow / Function 执行</span><span class="ar">→</span>
+        <span class="node">IntermediateStepManager<br><s>事件发布</s></span><span class="ar">→</span>
+        <span class="node" style="border-color:#cfe6a4">并发分发</span>
+      </div>
+      <div class="larrow" style="margin:12px 0">▼</div>
+      <div class="flow">
+        <span class="node">LangSmith</span><span class="node">Phoenix</span><span class="node">Weave</span><span class="node">Langfuse</span>
+        <span class="node">Arize AX</span><span class="node">MLflow</span><span class="node">Dynatrace</span><span class="node">Galileo</span>
+        <span class="node">Patronus</span><span class="node">OTel Collector</span><span class="node">本地文件</span>
+      </div>
+      <p class="cap">一条事件流，多个导出器并行消费</p>
+    </div>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>平台</th><th>能力</th></tr></thead>
+        <tbody>
+          <tr><td>LangSmith</td><td>日志、追踪、<b>评测指标</b></td></tr>
+          <tr><td>W&amp;B Weave</td><td>日志、追踪、脱敏（Redaction）、评测指标</td></tr>
+          <tr><td>Phoenix / Arize AX</td><td>日志、追踪</td></tr>
+          <tr><td>Langfuse</td><td>日志、追踪</td></tr>
+          <tr><td>MLflow / Dynatrace / Galileo / Patronus</td><td>日志、追踪</td></tr>
+          <tr><td>OpenTelemetry Collector</td><td>日志、追踪（一栈通吃）</td></tr>
+          <tr><td>NVIDIA Data Flywheel Blueprint</td><td>日志、追踪（面向数据飞轮）</td></tr>
+          <tr><td>本地文件导出</td><td>离线开发调试</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>值得注意的是只有 LangSmith 与 Weave 支持"评测指标"导出——其他平台拿到的只是 trace。所以"用 Phoenix 看链路、用 Weave 存评测结果"是很常见的组合。</p>
+
+    <h3>配置位置与安装</h3>
+
+    <p>所有遥测配在 <code>general.telemetry</code> 下，分 <code>logging</code> 与 <code>tracing</code> 两个子段，各自可以挂多个导出器：</p>
+
+<pre data-lang="yaml">general:
+  telemetry:
+    tracing:
+      phoenix:
+        _type: phoenix
+        endpoint: http://localhost:6006/v1/traces
+      langsmith:
+        _type: langsmith
+        project: nat-debug
+    logging:
+      console:
+        _type: console</pre>
+
+<pre data-lang="bash"># 按平台装 extra；控制台与文件日志在核心包里
+uv pip install "nvidia-nat[phoenix]"
+uv pip install "nvidia-nat[opentelemetry]"    # 含 arize_ax exporter
+uv pip install "nvidia-nat[weave]"</pre>
+
+    <h3>跨工作流追踪</h3>
+
+    <p>真实系统里一条链路会跨多个工作流（A 调 B 调 C）。NAT 提供了三种把 trace 串起来的手段：</p>
+
+    <ul>
+      <li><strong>程序内调用</strong>：显式指定 parent，让子工作流的 span 挂到父 span 下</li>
+      <li><strong>HTTP 触发</strong>：通过请求头传递追踪上下文（trace id / parent id）</li>
+      <li><strong>中间步骤回放</strong>：从远端工作流取回 intermediate steps，用于离线复现</li>
+    </ul>
+
+    <p>另外它给事件生成<strong>确定性标识符与时间戳</strong>（可选的 provider hook）。这条听起来很底层，但对"同一请求重放两次做 diff"是必要条件——否则每次 trace id 都不同，无法比对。</p>
+
+    <h2>中间件：把横切逻辑从函数里拔出来</h2>
+
+    <p>模型借鉴自 Web 框架，四段式：</p>
+
+    <div class="diagram">
+      <div class="flow">
+        <span class="node k">Preprocess<br><s>改输入</s></span><span class="ar">→</span>
+        <span class="node">Call Next<br><s>交给下一层</s></span><span class="ar">→</span>
+        <span class="node">Postprocess<br><s>改输出</s></span><span class="ar">→</span>
+        <span class="node">Continue<br><s>返回/产出</s></span>
+      </div>
+      <p class="cap">多层中间件形成洋葱结构：进来自外向内，出去自内向外</p>
+    </div>
+
+    <p>它是<b>一等组件</b>：写在 YAML 的 <code>middleware:</code> 段，由 builder 在函数与函数组之前构建，可以挂到单个函数，也可以挂到整个函数组。</p>
+
+<pre data-lang="yaml">middleware:
+  api_cache:
+    _type: cache
+    enabled_mode: always
+    similarity_threshold: 1.0
+
+functions:
+  call_external_api:
+    _type: api_caller
+    endpoint: https://api.example.com
+    middleware: ["api_cache"]
+
+function_groups:
+  math:
+    _type: calculator
+    middleware: ["api_cache"]      # 挂到组内全部函数</pre>
+
+    <h3>四种内置中间件</h3>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>类型</th><th><code>_type</code></th><th>关键参数</th><th>行为</th></tr></thead>
+        <tbody>
+          <tr><td>缓存</td><td><code>cache</code></td><td><code>enabled_mode</code> (<code>always</code>/<code>eval</code>)、<code>similarity_threshold</code></td><td>按输入相似度缓存输出；1.0 精确匹配（最快），&lt;1.0 用 difflib 做模糊匹配</td></tr>
+          <tr><td>超时</td><td><code>timeout</code></td><td><code>timeout</code>、<code>timeout_message</code>、<code>register_llms</code></td><td>超时抛 <code>TimeoutError</code>；<code>register_llms: true</code> 时连 LLM 调用也纳入</td></tr>
+          <tr><td>熔断</td><td><code>circuit_breaker</code></td><td><code>failure_threshold</code>(3)、<code>cooldown_period</code>(60s)、<code>half_open_success_threshold</code>(1)、<code>probe_timeout</code></td><td>三态状态机；OPEN 时直接抛 <code>CircuitBreakerOpenError</code>，不执行下游</td></tr>
+          <tr><td>人在环路</td><td>子类自定义</td><td><code>pre_invoke_prompt</code>、<code>post_invoke_prompt</code>、<code>register_workflow_functions</code></td><td>调用前/后弹人工确认，可跳过调用、改参数、改输出</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p><code>enabled_mode: eval</code> 这个取值很实用：<strong>只在评测时缓存</strong>，让 <code>nat eval</code> 的重复跑变快，但不影响生产真实调用。压评测成本时很有效。</p>
+
+    <h4>熔断的三个状态</h4>
+
+    <p>CLOSED → （连续失败达 <code>failure_threshold</code>）→ OPEN → （等 <code>cooldown_period</code>）→ HALF_OPEN →（连续成功 <code>half_open_success_threshold</code> 次）→ CLOSED。HALF_OPEN 期间只放有限探测请求，其余直接短路；如果探测调用抛 <code>CancelledError</code>，不计入失败也不改变状态。</p>
+
+    <p>还有一个容易忽略的实现细节：<strong>熔断状态按工具 / 目标函数独立追踪</strong>。所以一个下游服务挂了不会连带把别的工具也熔断——这比"整个 Agent 熔断"合理得多。</p>
+
+    <h4>HITL 中间件是抽象类</h4>
+
+    <p><code>HITLMiddleware</code> 不能直接用，必须继承并实现两个方法：</p>
+
+    <ul>
+      <li><code>_on_pre_invoke_response(response, context)</code>：返回 <code>None</code> 表示照常调用；设 <code>context.action = InvocationAction.SKIP</code> 跳过调用；改 <code>context.modified_args</code> 修改参数</li>
+      <li><code>_on_post_invoke_response(response, context)</code>：返回 <code>None</code> 接受原输出；改 <code>context.output</code> 替换或清空</li>
+    </ul>
+
+<pre data-lang="yaml">middleware:
+  my_tools_hitl:
+    _type: my_hitl
+    pre_invoke_prompt:
+      input_type: text
+      text: "Approve this call?"
+    post_invoke_prompt:
+      input_type: binary_choice
+      text: "Accept this result?"
+      options:
+        - { id: continue, label: Accept, value: continue }
+        - { id: cancel,   label: Reject, value: cancel }
+    register_workflow_functions: true</pre>
+
+    <h3>链与终点</h3>
+
+    <p>多个中间件按配置顺序组成链。有一个特殊标记 <code>is_final=True</code>：<b>每个函数最多一个 final 中间件，且必须排在最后</b>，否则构建期直接 <code>ValueError</code>。它的语义是"链条终点"——默认实现不会调 <code>call_next</code>，除非子类显式覆盖。</p>
+
+    <p>自定义一个中间件是五步：定义配置类 → 实现类 → 注册组件 → 写 YAML → 注册目标函数。和写自定义函数（第 04 篇）几乎是同一套模式，因为中间件在这个框架里就是"包函数的函数"。</p>
+
+    <h2>这两块为什么要放在一起</h2>
+
+    <p>因为它们解决的是同一类问题的两个方向：</p>
+
+    <div class="grid c2">
+      <div class="card"><h4>遥测 = 观察但不干预</h4><p>记录 token、延迟、调用链、输入输出。出问题后回溯。改动的是"可见性"。</p></div>
+      <div class="card"><h4>中间件 = 干预且可复用</h4><p>缓存、超时、熔断、审批。在运行中改变行为。改动的是"执行语义"。</p></div>
+    </div>
+
+    <p>两者叠加才构成生产可用的形态：<strong>熔断挡住雪崩，遥测告诉你为什么雪崩</strong>。少任何一个，线上排障都会变成猜谜。</p>
+
+    <h2>本篇要点</h2>
+    <ul>
+      <li>遥测是事件流 + 多 exporter 并发消费，配在 <code>general.telemetry</code>；11 家平台 + 本地文件。</li>
+      <li>只有 LangSmith 与 Weave 导出评测指标，其余只导出日志与 trace。</li>
+      <li>中间件是一等组件，四段式、洋葱链、可挂函数或函数组；<code>is_final</code> 必须唯一且最后。</li>
+      <li>四种内置：cache（可只在 eval 生效）、timeout（可覆盖 LLM）、circuit_breaker（三态、按工具隔离）、HITL（抽象，需子类实现裁决）。</li>
+    </ul>
+
+  </article>
+
+  <nav class="pager" id="pager"></nav>
+  <div class="foot"><span>模块 09 · 可观测性与中间件</span><span>依据官方文档 v1.9</span></div>
+</div>
+</main>
+
+<script src="assets/nav.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

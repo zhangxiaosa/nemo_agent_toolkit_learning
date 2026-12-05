@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>13 · 与 Intel EAT 的对比与选型 · NeMo Agent Toolkit</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="13">
+<div class="progress"><i></i></div>
+<button class="menu-btn" aria-label="目录"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#12171c" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="scrim"></div>
+
+<main>
+<div class="wrap">
+  <header class="page-head">
+    <div class="crumb">模块 <b>13</b> / 扩展与决策</div>
+    <h1>与 Intel EAT 的对比与选型</h1>
+    <p class="lede">你的判断是对的：两者"差不多"。但差在<b>方向</b>——Intel EAT 在框架<b>之下</b>铺底座，NVIDIA NAT 在框架<b>之上</b>做抽象。搞混这一点，会得出完全错误的选型结论。</p>
+    <div class="tags"><span class="tag">对比</span><span class="tag">能力矩阵</span><span class="tag w">弃用迁移</span></div>
+  </header>
+
+  <article class="prose">
+
+    <h2>一句话区分</h2>
+
+    <div class="grid c2">
+      <div class="card">
+        <div class="num">Intel EAT</div>
+        <h4>把 Agent 跑起来的那套机房</h4>
+        <p>网关、推理路由、沙箱、记忆、观测、K8s 部署。<b>它不提供 Agent</b>，官方的原话是"You use LangGraph or CrewAI on top of this toolkit"。形态上 88% 是 Shell 与模板，本质是部署编排工程。</p>
+      </div>
+      <div class="card">
+        <div class="num">NVIDIA NAT</div>
+        <h4>把 Agent 描述清楚的那层语法</h4>
+        <p>一份 YAML 定义函数、模型、编排、评测。它<b>提供 Agent</b>（九种范式），也包别人的 Agent（<code>langgraph_wrapper</code>）。形态上是一个 Python 库，装在容器里，不管宿主机。</p>
+      </div>
+    </div>
+
+    <div class="diagram">
+      <div class="layer">
+        <div class="lbox dark"><b>你的 Agent 代码</b><s>LangGraph 图 / CrewAI / 自研</s></div>
+        <div class="larrow">▼ NAT 在这一层：把 Agent 变成可配置、可评测、可发布的对象</div>
+        <div class="lbox hl"><b>NAT：编排抽象 + 质量工程</b><s>Functions、Agents、MCP/A2A、Eval、Profiler、Optimize、Finetune</s></div>
+        <div class="larrow">▼ EAT 在这一层：提供运行所需的全部资源与治理</div>
+        <div class="lbox acc"><b>Intel EAT：生产底座</b><s>网关、语义路由、沙箱、记忆、向量库、观测栈、K8s 编排</s></div>
+        <div class="larrow">▼</div>
+        <div class="lbox"><b>硬件</b><s>Xeon + AMX（EAT 默认）· GPU（NAT 的推理侧）</s></div>
+      </div>
+      <p class="cap">两者不是竞品：一个向上服务开发者，一个向下提供服务</p>
+    </div>
+
+    <h2>逐项能力对比</h2>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>维度</th><th>Intel EAT v1.0</th><th>NVIDIA NAT v1.9</th></tr></thead>
+        <tbody>
+          <tr><td>交付形态</td><td>Helm Chart + Ansible + 一键脚本，Shell 88%</td><td>Python 库 + <code>nat</code> CLI</td></tr>
+          <tr><td>是否提供 Agent</td><td><b>不提供</b>，依赖上层框架</td><td>提供 9 种 Agent / 执行器范式</td></tr>
+          <tr><td>工作流定义</td><td>无（交给框架）</td><td>YAML 声明式，十二段配置</td></tr>
+          <tr><td>模型接入</td><td>LiteLLM 网关 + 语义路由（embedding 相似度选模型）</td><td>8 类 Provider，无网关、无虚拟密钥、无预算</td></tr>
+          <tr><td>工具协议</td><td>MCP 服务器模板 + ETL</td><td>MCP 客户端/服务器 + A2A 客户端/服务器（双向）</td></tr>
+          <tr><td>代码执行</td><td><b>K8s 沙箱</b>（agent-sandbox + 可选 OpenShell 策略层）</td><td><code>code_execution</code> 调远程 Piston，无隔离编排</td></tr>
+          <tr><td>记忆</td><td>Redis Stack + PostgreSQL/pgvector 固定组合</td><td>抽象层 + Mem0 / Zep / Redis / MemMachine</td></tr>
+          <tr><td>观测</td><td>Langfuse + Prometheus + Grafana + Loki，预集成</td><td>事件流 + 11 个 exporter，无自建 dashboard</td></tr>
+          <tr><td>评测</td><td>无（只有 trace）</td><td><b>nat eval</b>：数据集、Ragas、Trajectory、可复现快照</td></tr>
+          <tr><td>性能剖析</td><td>Prometheus 指标（系统级）</td><td><b>profiler</b>：token、span、并发尖峰、瓶颈、甘特图</td></tr>
+          <tr><td>参数优化</td><td>无</td><td><b>nat optimize</b>：Optuna + 遗传算法</td></tr>
+          <tr><td>容量规划</td><td>无</td><td><b>sizing calc</b>：并发压测反推 GPU 数</td></tr>
+          <tr><td>训练闭环</td><td>无</td><td>GRPO / DPO 微调 harness（实验）</td></tr>
+          <tr><td>扩展机制</td><td>Provider 模式（7 个可替换块）</td><td>插件：18 类扩展点 + entry point</td></tr>
+          <tr><td>多租户</td><td>网关虚拟密钥 + 命名空间隔离</td><td>per-user 函数组 + 身份解析</td></tr>
+          <tr><td>硬件倾向</td><td>Xeon 4–6 代（AMX），GPU 可选</td><td>GPU 侧推理（NIM/Dynamo），本身不挑 CPU</td></tr>
+          <tr><td>项目状态</td><td>v1.0，2026-07 发布</td><td><b>2026-10 弃用，年底 EOL</b></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>三块重叠，三块互补</h2>
+
+    <h3>重叠：会"打架"的地方</h3>
+
+    <ul>
+      <li><strong>MCP</strong>：EAT 提供 MCP 服务器模板，NAT 两端都提供。同时用会出现两个 MCP 目录，工具注册重复。</li>
+      <li><strong>记忆</strong>：两边都能接 Redis。EAT 是固化组合（Redis + pgvector），NAT 是抽象层。选一个当唯一事实源，别双写。</li>
+      <li><strong>观测</strong>：EAT 预制 Langfuse，NAT 也支持 Langfuse exporter。可以让 NAT 直接往 EAT 的 Langfuse 推，<b>这一块天然能对接</b>，不必二选一。</li>
+    </ul>
+
+    <h3>互补：真正该组合的地方</h3>
+
+    <div class="grid c2">
+      <div class="card"><h4>NAT 缺的，EAT 有</h4><p>网关与预算、K8s 沙箱、多副本部署、审计与合规、GPU/CPU 混合调度。这些是"上线"必需，NAT 完全不管。</p></div>
+      <div class="card"><h4>EAT 缺的，NAT 有</h4><p>Agent 编排范式、评测体系、profiler、参数优化、容量测算、插件生态。这些是"调好"必需，EAT 完全不管。</p></div>
+    </div>
+
+    <p>所以理论上可以叠成：<strong>EAT 当底座（网关 + 沙箱 + 观测 + 部署），NAT 当上层（编排 + 评测），业务代码仍是你的 LangGraph 图</strong>。这条链路技术上成立，但代价是两层抽象叠加、两套配置、两套故障排查路径。</p>
+
+    <div class="callout warn">
+      <b>叠加的现实成本</b>
+      <p>NAT 的 <code>nat serve</code> 想走 EAT 的网关，就得改 <code>base_url</code> 并把虚拟密钥塞进配置；EAT 的沙箱要接 NAT 的 <code>code_execution</code>，得把 Piston 换成自建服务。每处都得写适配，而这两边都没有为对方留接口。<b>叠加不是"装两个包"，是"写一层胶水"。</b></p>
+    </div>
+
+    <h2>弃用之后：NAT 的能力去哪了</h2>
+
+    <p>官方给出的三个后继项目，实际上是把 NAT 按职责切开：</p>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>NAT 里的能力</th><th>迁移到</th><th>新定位</th></tr></thead>
+        <tbody>
+          <tr><td>Telemetry exporter、Middleware、认证与策略</td><td><b>NeMo Relay</b></td><td>不改动现有 Agent 栈，提供 scopes / policy / plugin / lifecycle 的共享运行时</td></tr>
+          <tr><td>nat eval、nat optimize、安全加固（红队、guardrails）</td><td><b>NeMo Helix</b></td><td>开源控制面：统一 CLI + REST + Python SDK，做评测、优化、加固</td></tr>
+          <tr><td>Workflow 执行、MCP 配置、Agent harness</td><td><b>NeMo Fabric</b></td><td>用 adapter 分离"应用集成"与"执行目标"，统一跑各类 harness</td></tr>
+          <tr><td>Agent 范式本身（ReAct / ReWOO / Router）</td><td>无直接对应</td><td>退回 LangGraph / 自研；NAT 的这层没有被继承</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>这个切法透露了一个判断：<strong>NVIDIA 认为长期价值在"治理 + 评测 + 执行接口"，而不是"再提供一套 Agent 编排"</strong>。编排那一层竞争太激烈（LangGraph 已经事实标准），而可观测、评测、执行适配是更稳的地基。</p>
+
+    <p>对学习者的含义很直接：<strong>NAT 的 YAML 与 Agent 实现方式不用深学，它的评测方法论与插件设计模式值得学</strong>。</p>
+
+    <h2>选型建议</h2>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>你的处境</th><th>建议</th><th>理由</th></tr></thead>
+        <tbody>
+          <tr><td>想快速验证一个 Agent 想法</td><td>直接用 NAT</td><td>YAML 少写代码，<code>nat run</code> 就能跑；弃用不影响短期验证</td></tr>
+          <tr><td>要在 Xeon 集群上做企业级 Agent 平台</td><td>EAT 打底，框架自己选</td><td>EAT 补的正是"上线"那段，且已针对 AMX 调优</td></tr>
+          <tr><td>要把 Agent 质量做工程化（回归、容量）</td><td>学 NAT 的方法，别绑它的实现</td><td>评测快照 / profiler / sizing 的思路可迁移，实现已弃用</td></tr>
+          <tr><td>已在 LangGraph 上有大量资产</td><td>两边都别深绑</td><td>NAT 只是包一层（<code>langgraph_wrapper</code>），EAT 只是提供资源；核心资产仍是图</td></tr>
+          <tr><td>2027 年之后的新项目</td><td>看 Relay / Helix / Fabric</td><td>NAT 已 EOL，三者是官方指定承接方</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>对自研平台的启示</h2>
+
+    <p>如果目标是做一套自己的 Agent 平台（而不是选一个用），这两个项目最值得抄的不是功能清单，而是四个结构决策：</p>
+
+    <ol>
+      <li><strong>配置即依赖注入图</strong>。NAT 的 <code>ComponentRef</code> + 构建期校验，把"接线错误"从运行时提前到加载时。这是让非专家也能改工作流的前提。</li>
+      <li><strong>把 Agent 定义成函数</strong>。一个决定换来多智能体、可测试性、可发布性三件事——因为"能当工具"和"能当服务"变成同一个属性。</li>
+      <li><strong>评测中间产物要落盘且可复现</strong>。NAT 存三份配置快照（原始 / 生效 / 元数据），这个细节决定了评测结果能不能被信任。</li>
+      <li><strong>底座与编排分层，但别在同一层竞争</strong>。EAT 管资源、NAT 管质量，各自的边界都很干净。自研最容易犯的错是"什么都做一层"，结果两边都不深。</li>
+    </ol>
+
+    <p>反过来说，两个项目共同的短板也值得记：<strong>都没解决"Agent 行为的确定性验证"</strong>。NAT 的 trajectory 评估靠 LLM 当裁判，EAT 靠 trace 人看。这仍是 2026 年的开放问题——谁把这个做扎实，谁就拿到了企业市场的入场券。</p>
+
+    <h2>本篇要点</h2>
+    <ul>
+      <li>EAT 在框架之下（资源与治理），NAT 在框架之上（抽象与质量）；不是竞品，是上下层。</li>
+      <li>重叠三块：MCP、记忆、观测（观测可直连，不必二选一）；互补三块：网关/沙箱/部署 vs 编排/评测/优化。</li>
+      <li>NAT 已弃用，能力被拆进 Relay（治理）、Helix（评测优化）、Fabric（执行），<b>Agent 编排那层没有继承</b>。</li>
+      <li>值得抄的四个结构决策：配置即 DI、Agent 即函数、评测快照、底座与编排分层。</li>
+    </ul>
+
+  </article>
+
+  <nav class="pager" id="pager"></nav>
+  <div class="foot"><span>模块 13 · 对比与选型</span><span>对比部分为分析观点，非厂商结论</span></div>
+</div>
+</main>
+
+<script src="assets/nav.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

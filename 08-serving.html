@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>08 · 运行、API 服务与 UI · NeMo Agent Toolkit</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="08">
+<div class="progress"><i></i></div>
+<button class="menu-btn" aria-label="目录"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#12171c" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="scrim"></div>
+
+<main>
+<div class="wrap">
+  <header class="page-head">
+    <div class="crumb">模块 <b>08</b> / 协议与运行</div>
+    <h1>运行、API 服务与 UI</h1>
+    <p class="lede">同一份 YAML 有六种运行形态，从本地命令行到 WebSocket 服务再到把已有 LangGraph 代码包进来。<b>形态可以换，配置不用改</b>——这是它值得学的一个点。</p>
+    <div class="tags"><span class="tag">nat serve</span><span class="tag">WebSocket</span><span class="tag">HITL</span><span class="tag">langgraph_wrapper</span></div>
+  </header>
+
+  <article class="prose">
+
+    <h2>六种运行形态</h2>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>形态</th><th>命令</th><th>形态特征</th><th>典型用途</th></tr></thead>
+        <tbody>
+          <tr><td>单次执行</td><td><code>nat run</code></td><td>跑一次、打印结果、退出</td><td>调试、CI 冒烟</td></tr>
+          <tr><td>HTTP 服务</td><td><code>nat serve</code></td><td>FastAPI + Uvicorn，默认 :8000</td><td>接前端、做后端服务</td></tr>
+          <tr><td>MCP 服务器</td><td><code>nat mcp serve</code></td><td>工具级对外发布</td><td>被 IDE / 其他 Agent 调用</td></tr>
+          <tr><td>FastMCP 服务器</td><td><code>nat fastmcp server run</code></td><td>同上，另一套运行时</td><td>beta 尝鲜</td></tr>
+          <tr><td>评测</td><td><code>nat eval</code></td><td>批量跑数据集并打分</td><td>回归、选型对比</td></tr>
+          <tr><td>Python API</td><td>代码内调用</td><td>最灵活，可嵌进已有服务</td><td>平台集成</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+<pre data-lang="bash"># 单次
+nat run --config_file config.yml --input "What is LangSmith?"
+nat run --config_file config.yml --input_file ./question.txt
+
+# 服务
+nat serve --config_file examples/getting_started/simple_calculator/configs/config.yml
+# → INFO: Uvicorn running on http://localhost:8000</pre>
+
+    <p><code>--input_file</code> 只接受纯文本、且只能包含<b>一个</b>输入字符串。要批量，用 <code>nat eval</code> 而不是循环调 <code>nat run</code>。</p>
+
+    <h2>API 契约：两个入口</h2>
+
+    <p><code>nat serve</code> 起的是一个 FastAPI 应用，对外同时暴露 HTTP 与 WebSocket 两套接口：</p>
+
+<pre data-lang="bash">curl --request POST \
+  --url http://localhost:8000/generate \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "input_message": "Is 4 + 4 greater than the current hour of the day?"
+}'
+# → {"value": "No, 8 is less than the current hour of the day (4)."}</pre>
+
+    <p>前端（<code>external/nat-ui</code>）支持四种调用模式，在设置里选：</p>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>模式</th><th>协议</th><th>流式</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>Chat Completions — Streaming</td><td>HTTP</td><td>✓</td><td>OpenAI 兼容，推荐，能看到中间步骤</td></tr>
+          <tr><td>Chat Completions — Non-Streaming</td><td>HTTP</td><td>✗</td><td>标准兼容，一次性返回</td></tr>
+          <tr><td>Generate — Streaming</td><td>HTTP</td><td>✓</td><td>纯文本生成流</td></tr>
+          <tr><td>WebSocket 四种同上</td><td>WS</td><td>可选</td><td>默认路径 <code>websocket</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout warn">
+      <b>HITL 的硬约束</b>
+      <p>凡是要人参与的流程（人在环路、交互式提问、OAuth 交互认证），<strong>必须走 WebSocket</strong>。HTTP 是默认真实通道，但不支持 HITL——这是官方在 UI 文档里用 Important 标注的一条。用 HTTP 跑 HITL 的表现是"卡住不动"，不会有明确报错。</p>
+    </div>
+
+    <h2>UI：能做什么，怎么起</h2>
+
+    <p>官方 UI 是仓库里的一个 Git submodule（<code>external/nat-ui</code>），需要先 <code>git submodule update --init --recursive</code>，本地跑要 Node.js 18+：</p>
+
+<pre data-lang="bash">cd external/nat-ui
+npm ci
+npm run dev
+# → http://localhost:3000</pre>
+
+    <p>能力清单（官方列出的）：实时流式响应、人在环路、会话历史管理、明暗主题、WebSocket 与 HTTP 双栈、中间步骤可视化、Docker 部署。对调试 Agent 来说，<strong>"中间步骤可视化"是最有价值的一项</strong>——它把每次工具调用与返回摊开，比读日志快得多。</p>
+
+    <p>UI 里的 Settings 面板可以配：HTTP 端点类型、附加生成参数（OpenAI Chat Completions 兼容的 JSON）、WebSocket 路径与 schema、主题。WebSocket 开关在右上角，连上会提示 "websocket connected"。</p>
+
+    <h2>人在环路：交互模型</h2>
+
+    <p>HITL 在 NAT 里不是一个特殊工作流类型，而是一套<b>可暂停的交互协议</b>：从执行上下文里拿到 <code>UserInteractionManager</code>，构造一个 prompt 模型，调用后工作流挂起，等待响应。</p>
+
+<pre data-lang="python">from nat.builder.context import Context
+from nat.data_models.interactive import HumanPromptText
+
+context = Context.get()
+user_input_manager = context.user_interaction_manager
+
+prompt = HumanPromptText(text="Hello, how are you today?",
+                         required=True, placeholder="default")
+response = await user_input_manager.prompt_user_input(prompt)</pre>
+
+    <p>两种运行方式的<b>模型支持范围不同</b>，这点容易忽略：</p>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>运行方式</th><th>支持的交互模型</th></tr></thead>
+        <tbody>
+          <tr><td><code>nat serve</code></td><td>全部 HITL 交互数据模型</td></tr>
+          <tr><td><code>nat run</code></td><td>仅 <code>HumanPromptText</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>另一条实现路径是 <a href="09-observability.html">HITLMiddleware</a>（v1.9 新增）——在函数层面拦截，而不要求函数自己写交互逻辑。前者适合"流程中间要问用户一个问题"，后者适合"这个工具调用前必须人工批准"。</p>
+
+    <h2>把已有 Agent 包进来</h2>
+
+    <p>这是对存量系统最有价值的能力：不改原有代码，用 <code>langgraph_wrapper</code> 把你的 LangGraph 图接成 NAT 的一个 workflow，立刻获得配置管理、观测、评测与服务化。</p>
+
+<pre data-lang="yaml">workflow:
+  _type: langgraph_wrapper
+  dependencies:
+    - path/to/your/agent/package
+  graph: path/to/agent.py:agent
+  env: .env</pre>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>字段</th><th>含义</th></tr></thead>
+        <tbody>
+          <tr><td><code>dependencies</code></td><td>需要安装的本地包路径列表</td></tr>
+          <tr><td><code>graph</code></td><td><code>文件路径:变量名</code>，指向编译好的 StateGraph</td></tr>
+          <tr><td><code>env</code></td><td>加载的环境变量文件</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>官方目前<b>只为 LangGraph 提供自动包装器</b>。其他框架（CrewAI、AutoGen、Semantic Kernel 等）走的是另一条路：用各自的集成插件，把框架概念映射到 NAT 的 Function 与 Provider 上，而不是"包一层"。这个差别在选型时很重要——<em>LangGraph 是"零改动接入"，其他是"按 NAT 的方式重写接线"</em>。</p>
+
+    <p>还有个 1.4 之后的细节：<code>Builder.current()</code> / <code>SyncBuilder.current()</code> 让你在任意位置拿到 Builder，不再需要写包装类。但官方仍建议用包装的方式，理由是资源复用与性能——这类"官方推荐但非强制"的地方，通常意味着非包装路径在并发场景下有隐性成本。</p>
+
+    <h2>部署形态</h2>
+
+    <p>它能给你的部署能力到"容器"为止：UI 有 Docker 支持，<code>nat serve</code> 可以用 <code>gunicorn</code> extra 换成多 worker 部署，异步端点有 <code>async_endpoints</code> extra。</p>
+
+    <div class="callout">
+      <b>它不提供什么</b>
+      <p>没有 Kubernetes Operator、没有网关与限流、没有沙箱、没有多副本会话粘滞方案。这些是 <a href="13-strategy.html">Intel EAT 那类"生产底座"</a>的职责。NAT 的边界停在"一个能跑起来的服务"，往上的编排要靠你自己的平台。</p>
+    </div>
+
+    <h2>本篇要点</h2>
+    <ul>
+      <li>六种运行形态共用一份配置：run / serve / mcp serve / fastmcp / eval / Python API。</li>
+      <li>HTTP 与 WebSocket 双栈，<b>HITL 只能走 WebSocket</b>；<code>nat run</code> 只支持文本交互模型。</li>
+      <li>UI 的价值在中间步骤可视化；起服务需要 Node 18+ 与 submodule。</li>
+      <li><code>langgraph_wrapper</code> 是唯一的"零改动接入"路径，其他框架走映射式集成。</li>
+      <li>部署边界停在容器，别指望它当 Kubernetes 平台。</li>
+    </ul>
+
+  </article>
+
+  <nav class="pager" id="pager"></nav>
+  <div class="foot"><span>模块 08 · 运行、API 服务与 UI</span><span>依据官方文档 v1.9</span></div>
+</div>
+</main>
+
+<script src="assets/nav.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

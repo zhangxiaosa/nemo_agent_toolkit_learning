@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>12 · 插件体系与自定义组件 · NeMo Agent Toolkit</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="12">
+<div class="progress"><i></i></div>
+<button class="menu-btn" aria-label="目录"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#12171c" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="scrim"></div>
+
+<main>
+<div class="wrap">
+  <header class="page-head">
+    <div class="crumb">模块 <b>12</b> / 扩展与决策</div>
+    <h1>插件体系与自定义组件</h1>
+    <p class="lede">NAT 自己的每一个组件——包括 NIM Provider、LangChain 集成——走的都是公开插件机制。<b>没有"内部 API"这一说</b>，这点在选型时很重要：扩展点和官方实现同权。</p>
+    <div class="tags"><span class="tag">entry point</span><span class="tag">decorator</span><span class="tag">nat.plugin_api</span></div>
+  </header>
+
+  <article class="prose">
+
+    <h2>两个机制拼成插件系统</h2>
+
+    <div class="grid c2">
+      <div class="card">
+        <div class="num">发现</div>
+        <h4>Python Entry Points</h4>
+        <p>装在环境里的任何发行包，只要声明了对应的 entry point，就会被自动发现。所以你 <code>pip install</code> 一个包，重启后它就在了——不需要改注册表、不需要 import。</p>
+      </div>
+      <div class="card">
+        <div class="num">注册</div>
+        <h4>Decorators</h4>
+        <p>每个插件类型一个装饰器，把"实现"与"类型名"绑定。装饰器一加载，注册即完成，YAML 里就能用那个 <code>_type</code>。</p>
+      </div>
+    </div>
+
+<pre data-lang="toml"># pyproject.toml：声明插件入口
+[project.entry-points."nat.plugins"]
+my_plugin = "my_package.plugin:register"</pre>
+
+<pre data-lang="python">@register_function(config_type=MyConfig)
+async def build_my_fn(config: MyConfig, builder: Builder):
+    async def fn(x: str) -> str: ...
+    yield FunctionInfo.from_fn(fn)</pre>
+
+    <p>这套组合的实际意义是<strong>零配置扩展</strong>：第三方团队发一个 pip 包，用户装上就能在 YAML 里写 <code>_type: 你的类型</code>。官方也说明了"外部插件与第一方插件被完全同等对待"。</p>
+
+    <h2>可扩展点：十八类</h2>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>类别</th><th>扩展内容</th><th>注册方式</th></tr></thead>
+        <tbody>
+          <tr><td>Functions</td><td>工具与 Agent（核心扩展点）</td><td><code>@register_function</code></td></tr>
+          <tr><td>Function Groups</td><td>共享配置与资源的一组函数</td><td><code>@register_function_group</code></td></tr>
+          <tr><td>LLM Providers</td><td>新的模型服务接入</td><td><code>@register_llm_provider</code></td></tr>
+          <tr><td>LLM Clients</td><td>某框架下的 Provider 实现（如 LangChain 版）</td><td><code>@register_llm_client</code></td></tr>
+          <tr><td>Embedder Providers / Clients</td><td>向量化服务及其框架实现</td><td><code>@register_embedder_provider</code> / <code>_client</code></td></tr>
+          <tr><td>Retriever Providers / Clients</td><td>向量库检索及其框架实现</td><td><code>@register_retriever_provider</code> / <code>_client</code></td></tr>
+          <tr><td>Memory</td><td>长期记忆后端</td><td><code>@register_memory</code></td></tr>
+          <tr><td>Object Store</td><td>二进制存储后端</td><td>插件注册</td></tr>
+          <tr><td>Middleware</td><td>横切逻辑（含 HITL 子类）</td><td><code>@register_middleware</code></td></tr>
+          <tr><td>Evaluators</td><td>新的评估器</td><td><code>@register_evaluator</code></td></tr>
+          <tr><td>Dataset Loaders</td><td>新的数据集格式</td><td><code>@register_dataset_loader</code></td></tr>
+          <tr><td>Telemetry Exporters</td><td>新的观测后端</td><td><code>@register_telemetry_exporter</code></td></tr>
+          <tr><td>Optimizer</td><td>参数搜索策略</td><td>插件注册</td></tr>
+          <tr><td>Auth Providers</td><td>新的认证方式（实验）</td><td>专用注册点</td></tr>
+          <tr><td>CLI Commands</td><td>扩展 <code>nat</code> 子命令</td><td><code>nat.cli</code> entry point</td></tr>
+          <tr><td>Front Ends</td><td>新的执行前端（FastAPI、CLI…）</td><td>专用注册点</td></tr>
+          <tr><td>Logging Methods</td><td>日志目的地与格式</td><td>专用注册点</td></tr>
+          <tr><td>Tool Wrappers</td><td>把函数包成框架所需的工具对象</td><td><code>@register_tool_wrapper</code>（临时）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>稳定性分层：哪些能依赖</h3>
+
+    <p>官方明确把 <code>nat.plugin_api</code> 定为<b>稳定公共面</b>：装饰器、函数配置基类、函数组、公共 helper 都在这里，并承诺兼容性契约。而下面几类<b>不在稳定面内</b>，属于专用扩展点，随时可能变：</p>
+
+    <ul>
+      <li>Front Ends（前端机制）</li>
+      <li>Logging Methods（日志方法）</li>
+      <li>Registry Handlers（自定义注册表）</li>
+      <li>API Auth Providers（认证 Provider，实验性）</li>
+    </ul>
+
+    <p>对写插件的人来说，这条边界很实用：<strong>只 import <code>nat.plugin_api</code>，不要 import 内部模块</strong>。官方在第三方面向的文档里特意强调了这一点——因为一旦依赖了 <code>nat.plugins.*</code> 的内部路径，小版本升级就可能断。</p>
+
+    <h2>写一个 Provider：以 LLM 为例</h2>
+
+    <p>新增一家模型服务，标准结构是三层：配置类（Pydantic）、包装器（把供应商 SDK 适配成统一接口）、注册装饰器。</p>
+
+<pre data-lang="python">from nat.plugin_api import register_llm_provider
+from nat.data_models.llm import LLMBaseConfig
+
+
+class MyLLMConfig(LLMBaseConfig, name="my_llm"):
+    api_key: str = Field(default="", description="API key")
+    base_url: str = Field(default="", description="Endpoint")
+    model_name: str = Field(description="Model identifier")
+
+
+@register_llm_provider(config_type=MyLLMConfig)
+async def my_llm(config: MyLLMConfig, builder: Builder):
+    client = MyClient(config.api_key, config.base_url)
+    yield LLMInfo(model_name=config.model_name, client=client)</pre>
+
+    <p>要注意 <code>temperature</code> / <code>top_p</code> 这类"模型门控字段"的处理。NAT 提供了一个专门的 mixin：</p>
+
+<pre data-lang="python">from nat.data_models.gated_field_mixin import GatedFieldMixin
+
+class FrequencyPenaltyMixin(GatedFieldMixin, BaseModel):
+    ...  # 指定 unsupported / supported 的正则列表与默认值</pre>
+
+    <p>行为矩阵是：模型支持且没传值 → 用 <code>default_if_supported</code>；支持且传了 → 保留并校验；<b>不支持且传了 → 报校验错</b>；不支持且没传 → 留空。这就是第 05 篇提到的"设了 temperature 却报错"的根源，也是"模型感知校验"的实现方式。</p>
+
+    <h2>测试：不烧 token 也能测</h2>
+
+    <p><code>nvidia-nat-test</code> 提供 <code>nat_test_llm</code>：按预设序列循环返回、可注入延迟、完全不调真实 API。</p>
+
+<pre data-lang="yaml">llms:
+  main:
+    _type: nat_test_llm
+    response_seq: [alpha, beta, gamma]
+    delay_ms: 0
+
+workflow:
+  _type: chat_completion
+  llm_name: main</pre>
+
+    <p>这个设计的价值在于<strong>让 CI 可跑且确定性</strong>：Agent 的测试历来难写，因为输出不可复现。固定响应序列 + 固定延迟，就能对"路由是否正确、工具是否被调用、重试是否触发"做断言，而不是断言文本内容。</p>
+
+    <h2>第三方插件包的工程约定</h2>
+
+    <p>官方单独有一篇给合作方的指南，要点可归纳成四条：</p>
+
+    <ul>
+      <li><strong>命名</strong>：包名与组件类型名要能看出归属，避免与官方类型冲突</li>
+      <li><strong>仓库布局</strong>：单包单插件为主，多插件同包时明确 entry point 分组</li>
+      <li><strong>测试</strong>：用 <code>nat_test_llm</code> 做不依赖外部服务的单测</li>
+      <li><strong>文档</strong>：必须给出可直接粘贴的 YAML 片段，而不是只写 API 说明</li>
+    </ul>
+
+    <p>最后一条其实是对整个生态的判断：<strong>用户不会读你的代码，只会抄你的配置</strong>。配置片段写得好不好，直接决定插件被不被采用。</p>
+
+    <h2>这套机制在 v1.9 之后发生了什么</h2>
+
+    <p>项目弃用后，插件体系被拆分继承：<b>NeMo Relay</b> 拿走了 middleware 与 exporter 的插件模型（policy / plugin / lifecycle），<b>NeMo Helix</b> 拿走了 evaluator / optimizer 的插件模型，<b>NeMo Fabric</b> 拿走了 adapter 体系。</p>
+
+    <p>如果你要为长期维护做技术判断，<strong>值得学的是"entry point 发现 + decorator 注册 + 稳定 API 门面"这三件套</strong>，这套模式在后继项目里都被保留了。具体 API 名字会变，模式不会。</p>
+
+    <h2>本篇要点</h2>
+    <ul>
+      <li>Entry point 负责"被发现了"，decorator 负责"登记成哪个类型"；两者合起来实现零配置扩展。</li>
+      <li>十八类扩展点，官方自己也在用同一套——没有隐藏 API。</li>
+      <li><code>nat.plugin_api</code> 是稳定面；Front Ends / Logging / Registry / Auth 不在其中，慎依赖。</li>
+      <li>Provider 类插件要处理门控字段（GatedFieldMixin），否则会在别人机器上报奇怪的校验错。</li>
+      <li><code>nat_test_llm</code> 让 Agent 测试变得确定、免费、可进 CI。</li>
+    </ul>
+
+  </article>
+
+  <nav class="pager" id="pager"></nav>
+  <div class="foot"><span>模块 12 · 插件体系与自定义组件</span><span>依据官方文档 v1.9</span></div>
+</div>
+</main>
+
+<script src="assets/nav.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

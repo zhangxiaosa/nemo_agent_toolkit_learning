@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>11 · 微调与强化学习闭环 · NeMo Agent Toolkit</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="11">
+<div class="progress"><i></i></div>
+<button class="menu-btn" aria-label="目录"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#12171c" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="scrim"></div>
+
+<main>
+<div class="wrap">
+  <header class="page-head">
+    <div class="crumb">模块 <b>11</b> / 可观测与优化</div>
+    <h1>微调与强化学习闭环</h1>
+    <p class="lede">把"跑工作流"变成"训工作流"：同一份 Agent 配置先跑出轨迹，用评估器当奖励函数，再把轨迹喂给外部训练后端。<b>这是实验特性</b>，但架构设计值得看。</p>
+    <div class="tags"><span class="tag w">实验特性</span><span class="tag">GRPO</span><span class="tag">DPO</span><span class="tag">OpenPipe ART</span></div>
+  </header>
+
+  <article class="prose">
+
+    <div class="callout warn">
+      <b>定位</b>
+      <p>官方明确标注 Finetuning Harness 为<b>实验特性</b>，未来可能引入破坏性变更。下面讲的是设计意图与已实现的能力，不建议直接压生产。</p>
+    </div>
+
+    <h2>四条设计原则</h2>
+
+    <div class="grid c2">
+      <div class="card"><div class="num">01</div><h4>解耦架构</h4><p>训练逻辑与后端分离，可换 OpenPipe ART、NeMo Aligner 或自研 RL 框架，不用改工作流代码。</p></div>
+      <div class="card"><div class="num">02</div><h4>就地训练</h4><p>用生产同一个工作流训练，不把 Agent 搬到另一个开发环境。这是"训出来的东西能上线"的前提。</p></div>
+      <div class="card"><div class="num">03</div><h4>可定向</h4><p>可以只微调某个函数（比如某个子 Agent 的 LLM），而不是整个工作流，让改进聚焦在真正的瓶颈环节。</p></div>
+      <div class="card"><div class="num">04</div><h4>可组合</h4><p>三个组件（TrajectoryBuilder / TrainerAdapter / Trainer）可混搭、替换、自定义。</p></div>
+    </div>
+
+    <h2>三段式架构</h2>
+
+    <div class="diagram">
+      <div class="layer">
+        <div class="lbox dark"><b>Trainer</b><s>跨 epoch 编排整个训练循环</s></div>
+        <div class="larrow">▼ 每轮驱动</div>
+        <div class="lrow">
+          <div class="lbox acc"><b>TrajectoryBuilder</b><s>跑评测 → 收集 episode → 计算 reward → 按样本分组</s></div>
+          <div class="lbox acc"><b>TrainerAdapter</b><s>校验轨迹 → 提交后端 → 监控训练 → 回报状态</s></div>
+        </div>
+        <div class="larrow">▼</div>
+        <div class="lbox"><b>远端训练后端</b><s>OpenPipe ART / NeMo Customizer / 自研</s></div>
+      </div>
+      <p class="cap">本地负责"产出经验"，远端负责"更新权重"</p>
+    </div>
+
+    <p>这条链路里最巧的是 <code>TrajectoryBuilder</code> 的职责边界：它<b>不负责训练</b>，只负责把"这一次跑得好不好"变成结构化数据。所以奖励函数可以直接复用第 10 篇的评估器——<strong>评测体系顺便成了奖励体系</strong>。</p>
+
+    <h2>算法选择：GRPO / PPO / DPO</h2>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>算法</th><th>核心机制</th><th>是否需要 critic</th><th>数据要求</th><th>落地路径</th></tr></thead>
+        <tbody>
+          <tr><td><b>GRPO</b></td><td>同一 prompt 生成 N 个回答，按组内相对得分提升高分、压低低分</td><td>不需要</td><td>同一 prompt 的多条轨迹</td><td>OpenPipe ART</td></tr>
+          <tr><td>PPO</td><td>用优势函数约束策略更新幅度（clip 到旧策略附近）</td><td><b>需要</b></td><td>轨迹 + 价值估计</td><td>通用 RL 框架</td></tr>
+          <tr><td>DPO</td><td>把偏好学习当分类问题：提升 preferred、压低 rejected</td><td>不需要</td><td><b>偏好对</b>（非奖励信号）</td><td>NeMo Customizer</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>GRPO 是这里的默认选择，原因很实在：<strong>不用单独训一个 value function</strong>，且对语言任务比 PPO 稳。而它要求"同一输入的多条轨迹"，正好解释了为什么 harness 要<em>按 example ID 分组</em>——分组不是为了统计，是算法输入格式。</p>
+
+    <p>DPO 是另一个方向：跳过 RL，直接吃偏好数据。它的优势是稳定、简单、不需要奖励模型；代价是<strong>你必须有偏好对</strong>，而这在 Agent 场景里往往得靠人工标注或强模型蒸馏来造。</p>
+
+    <h2>课程学习：让模型先做会的题</h2>
+
+    <p>不加课程学习的问题是：简单样本占多数，模型把时间花在已经会的事情上；困难样本方差大，容易把训练带崩。</p>
+
+    <div class="diagram">
+      <div class="flow">
+        <span class="node">Epoch 1–5<br><s>最简单 30%</s></span><span class="ar">→</span>
+        <span class="node">6–10<br><s>50%</s></span><span class="ar">→</span>
+        <span class="node">11–15<br><s>70%</s></span><span class="ar">→</span>
+        <span class="node k">16+<br><s>全量</s></span>
+      </div>
+      <p class="cap">难度由"该样本组的平均奖励"判定，不是人工标注</p>
+    </div>
+
+<pre data-lang="yaml">finetuning:
+  curriculum_learning:
+    enabled: true
+    initial_percentile: 0.3       # 从最简单的 30% 开始
+    increment_percentile: 0.2     # 每次扩 20%
+    expansion_interval: 5         # 每 5 个 epoch 扩一次
+    min_reward_diff: 0.1          # 方差太小的组直接跳过
+    sort_ascending: false         # false = 由易到难</pre>
+
+    <p><code>min_reward_diff</code> 这个参数值得单独说：如果某样本的四条轨迹奖励全是 1.0，说明模型已经稳定做对，<strong>没有学习信号</strong>——GRPO 靠组内相对差异更新，全一样等于梯度为零。所以它不只是"省算力"，而是"避免无效样本污染训练"。</p>
+
+    <h2>logprobs：为什么必须开</h2>
+
+    <p>策略梯度类方法需要模型对"实际选中的 token"的对数概率。没有它就没法算重要性比率，也没法做 PPO 的 clip 或 GRPO 的相对优势。所以推理端必须能返回 logprobs——这也是"微调链路对推理服务有额外要求"的地方，很多托管 API 默认不给。</p>
+
+    <h2>两条落地路径</h2>
+
+    <div class="grid c2">
+      <div class="card">
+        <h4>OpenPipe ART（RL）</h4>
+        <p>装 <code>nvidia-nat[openpipe-art]</code>。用 GRPO，端到端闭环最完整。与 <code>adk</code>、<code>crewai</code> 冲突，需要独立环境。</p>
+      </div>
+      <div class="card">
+        <h4>NeMo Customizer（DPO）</h4>
+        <p>走偏好学习路线，适合已有偏好数据的场景。需要把轨迹转成 preferred / rejected 对。</p>
+      </div>
+    </div>
+
+    <h2>这条链路真正难的地方</h2>
+
+    <ul>
+      <li><strong>奖励设计</strong>：用 Ragas 分数当 reward 会奖励"答案像"，不一定奖励"过程对"。Agent 的奖励函数比单轮问答难得多。</li>
+      <li><strong>样本成本</strong>：GRPO 要同一 prompt 的多条轨迹，等于推理成本 × N。多步 Agent 的轨迹还特别长。</li>
+      <li><strong>环境稳定</strong>：就地训练意味着工具、检索、外部 API 都要在训练期间稳定可用，否则奖励里混入环境噪声。</li>
+    </ul>
+
+    <p>所以这条链路更适合<strong>已有稳定评测体系、且明确知道瓶颈在模型能力而非工程</strong>的团队。对它来说，价值在于"评测器即奖励函数"这个复用——省掉了从零搭 RL 数据管道。</p>
+
+    <h2>本篇要点</h2>
+    <ul>
+      <li>三段式：TrajectoryBuilder 产经验、TrainerAdapter 对接后端、Trainer 编排循环；可替换任意一段。</li>
+      <li>GRPO 靠组内相对得分，不需要 critic；DPO 跳过 RL 但要偏好对；PPO 需要 critic，最复杂。</li>
+      <li>课程学习按"平均奖励"自动判定难度；<code>min_reward_diff</code> 过滤无学习信号的样本组。</li>
+      <li>整条链路依赖 logprobs，选推理服务时要确认支持。</li>
+      <li>实验特性 + 高成本，先确认瓶颈在模型而不是工程。</li>
+    </ul>
+
+  </article>
+
+  <nav class="pager" id="pager"></nav>
+  <div class="foot"><span>模块 11 · 微调与强化学习闭环</span><span>依据官方文档 v1.9</span></div>
+</div>
+</main>
+
+<script src="assets/nav.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

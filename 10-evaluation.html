@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>10 · 评测、剖析与容量规划 · NeMo Agent Toolkit</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="10">
+<div class="progress"><i></i></div>
+<button class="menu-btn" aria-label="目录"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#12171c" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="scrim"></div>
+
+<main>
+<div class="wrap">
+  <header class="page-head">
+    <div class="crumb">模块 <b>10</b> / 可观测与优化</div>
+    <h1>评测、剖析与容量规划</h1>
+    <p class="lede">这是 NAT 真正区别于"又一个编排 DSL"的部分：<b>把质量、性能、成本变成可测量、可复现、可优化的闭环</b>。四个工具从"改对没有"一路问到"要几张卡"。</p>
+    <div class="tags"><span class="tag g">核心差异</span><span class="tag">nat eval</span><span class="tag">profiler</span><span class="tag">optimize</span><span class="tag">sizing</span></div>
+  </header>
+
+  <article class="prose">
+
+    <h2>四条问题，四个工具</h2>
+
+    <div class="diagram">
+      <div class="flow">
+        <span class="node k">nat eval<br><s>准不准</s></span><span class="ar">→</span>
+        <span class="node">profiler<br><s>慢在哪</s></span><span class="ar">→</span>
+        <span class="node">nat optimize<br><s>怎么调更好</s></span><span class="ar">→</span>
+        <span class="node">nat sizing calc<br><s>要多少卡</s></span>
+      </div>
+      <p class="cap">质量 → 性能 → 参数 → 容量；共用同一份配置与同一套数据集</p>
+    </div>
+
+    <p>四者的耦合方式很关键：<strong>它们读的是同一份 workflow 配置</strong>。评测时用的配置就是线上跑的配置，profiler 采的是同一条执行路径，sizing 用的是 profiler 的数。所以结论可以互相印证，而不是各测各的。</p>
+
+    <h2>一、nat eval：数据集与评估器</h2>
+
+<pre data-lang="bash">nat eval --config_file=examples/evaluation_and_profiling/simple_web_query_eval/configs/eval_config.yml</pre>
+
+    <h3>配置形状</h3>
+
+<pre data-lang="yaml">eval:
+  general:
+    output_dir: ./.tmp/nat/examples/getting_started/simple_web_query/
+    max_concurrency: 4
+    dataset:
+      _type: json
+      file_path: examples/.../data/langsmith.json
+  evaluators:
+    accuracy:
+      _type: ragas
+      metric: AnswerAccuracy
+      llm_name: nim_rag_eval_llm
+    groundedness:
+      _type: ragas
+      metric: ResponseGroundedness
+      llm_name: nim_rag_eval_llm
+    trajectory_accuracy:
+      _type: trajectory
+      llm_name: nim_trajectory_eval_llm</pre>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>数据集类型</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td><code>json</code> / <code>jsonl</code></td><td>官方示例最常用；每条含 <code>id</code>、<code>question</code>、<code>answer</code></td></tr>
+          <tr><td><code>csv</code> / <code>xls</code> / <code>parquet</code></td><td>表格型数据集，适合从业务系统直接导出</td></tr>
+          <tr><td><code>custom</code></td><td>自定义 loader，通过插件注册（见第 12 篇）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>两类评估器，两种问题</h3>
+
+    <div class="grid c2">
+      <div class="card">
+        <div class="num">Ragas</div>
+        <h4>答案对不对</h4>
+        <p>面向 RAG 质量：<code>AnswerAccuracy</code>（答案准确）、<code>ResponseGroundedness</code>（是否有据可依）、<code>ContextRelevance</code>（检索上下文是否相关）。需要另一个 LLM 当裁判。</p>
+      </div>
+      <div class="card">
+        <div class="num">Trajectory</div>
+        <h4>过程对不对</h4>
+        <p>面向 Agent 行为：评估中间步骤序列是否合理，而不只看最终答案。对"答案蒙对但过程荒谬"的场景是唯一有效手段。</p>
+      </div>
+    </div>
+
+    <p>Trajectory 评估会<b>大量调用 LLM</b>，官方专门提示可能触发 429。两个解法：调低 <code>max_concurrency</code>，或把 NIM 部署到本地（<code>base_url</code> 指向 localhost）绕开限流。</p>
+
+    <h3>跑完得到什么</h3>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>产物</th><th>何时产生</th><th>用途</th></tr></thead>
+        <tbody>
+          <tr><td><code>workflow_output.json</code></td><td>总是</td><td>逐样本的 question / expected / generated_answer / intermediate_steps</td></tr>
+          <tr><td><code>config_original.yml</code></td><td>总是</td><td>原始配置快照</td></tr>
+          <tr><td><code>config_effective.yml</code></td><td>总是</td><td>叠加了命令行覆盖之后的实际配置</td></tr>
+          <tr><td><code>config_metadata.json</code></td><td>总是</td><td>参数、时间戳，用于复现</td></tr>
+          <tr><td><code>&lt;evaluator&gt;_output.json</code></td><td>配了该评估器</td><td>逐条分数 + 理由 + 平均分</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p><strong>三个 config 快照</strong>是这套评测体系里最实用的设计。Agent 评测最大的痛点是"上次那个分是怎么跑出来的"，这里把原始配置、生效配置、运行参数全存下来，再加 <code>--reps</code> 多次重复，基本能做到可复现。</p>
+
+    <p>另一个能力容易被忽略：<code>--endpoint</code> 可以评测<b>远端</b>工作流——工作流跑在服务器上，评测在本地做。此时保存的配置只反映评测侧（数据集、评估器、端点），远端的工作流配置需要另外留档。</p>
+
+    <h2>二、Profiler：慢在哪里</h2>
+
+    <p>profiler 通过装饰器 + 回调在框架层注入采集点，目前覆盖 LangChain/LangGraph、LlamaIndex、CrewAI、Google ADK、Semantic Kernel 五个框架。采集三样东西：<b>token 用量、调用耗时、调用链</b>。</p>
+
+    <p>它比"打个日志看时间"强在三个分析维度：</p>
+
+    <ul>
+      <li><strong>瓶颈分析</strong>：识别哪类操作是耗时主因（LLM 调用、工具调用、检索）</li>
+      <li><strong>并发尖峰</strong>：什么时候同时在跑很多请求（决定容量规划的关键指标）</li>
+      <li><strong>预测</strong>：用 LinearModel / RandomForestModel 对后续 token 与工具用量做时序预测</li>
+    </ul>
+
+    <p>预测这一块还有个具体产物：<b>Prediction Trie</b>——记录"某类请求在某一步会调什么工具、耗多少 token"的模式树，并生成 Dynamo 的路由提示与延迟敏感度。它的目标很明确：让推理侧能提前调度，而不是被动等请求。</p>
+
+    <p>开启方式是在 <code>eval.profiler</code> 下配置，然后跑 <code>nat eval</code>；产物包括：</p>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>文件</th><th>内容</th></tr></thead>
+        <tbody>
+          <tr><td><code>standardized_data_all.csv</code></td><td>每次请求一行（延迟、token、模型名、错误标记），可直接 pandas 分析</td></tr>
+          <tr><td><code>workflow_profiling_metrics.json</code></td><td>聚合指标：均值、分位数、并发评分、瓶颈评分</td></tr>
+          <tr><td><code>workflow_profiling_report.txt</code></td><td>人读摘要 + 嵌套调用剖析 + 并发尖峰分析</td></tr>
+          <tr><td><code>gantt_chart.png</code></td><td>时间线甘特图，LLM / 工具 span 一目了然</td></tr>
+          <tr><td><code>all_requests_profiler_traces.json</code></td><td>完整逐请求 trace，可灌进观测后端</td></tr>
+          <tr><td><code>inference_optimization.json</code></td><td>推理优化信号：token 效率、缓存命中、prompt 前缀分析</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>三、Optimizer：调参不是玄学</h2>
+
+    <p>两类搜索空间，两套算法：</p>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>参数类型</th><th>算法</th><th>机制</th></tr></thead>
+        <tbody>
+          <tr><td>数值（temperature、top_p、max_tokens）</td><td>Optuna</td><td>按 SearchSpace 采样，跑 <code>n_trials_numeric</code> 次</td></tr>
+          <tr><td>Prompt</td><td>自研遗传算法</td><td>用 LLM 驱动变异（可选重组），迭代 <code>ga_generations</code> 代</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>三件事需要配：<code>OptimizableField</code>（哪些字段可调）、<code>SearchSpace</code>（取值范围）、<code>eval_metrics</code>（用哪个指标打分）。然后：</p>
+
+<pre data-lang="bash">pip install "nvidia-nat[config-optimizer]"
+nat optimize --config_file <path_to_config></pre>
+
+    <p>产物是 <code>best_params.json</code> 加一组可视化图。几个设计取舍值得注意：</p>
+
+    <ul>
+      <li><strong>每个参数组合重复 <code>reps_per_param_set</code> 次</strong>，避免单次波动导致误判——这是它比手调靠谱的核心原因</li>
+      <li><strong>多目标用 <code>multi_objective_combination_mode</code> 标量化</strong>，可以同时优化准确率与延迟</li>
+      <li>Prompt 进化<b>不使用轨迹反馈</b>，只靠指标与 <code>prompt_purpose</code> 描述引导</li>
+    </ul>
+
+    <div class="callout warn">
+      <b>成本提醒</b>
+      <p>参数搜索是 O(试验数 × 重复数) 次完整工作流执行，每次还带评估器调用。一个 50 trial × 3 reps 的搜索意味着 150 次端到端跑批。先用小数据集 + <code>enabled_mode: eval</code> 的缓存中间件压成本，再放大。</p>
+    </div>
+
+    <h2>四、Sizing：从压测曲线反推 GPU 数</h2>
+
+    <p>这是我认为整个工具包里最"工程"的一块。逻辑是：在一系列并发下压测工作流，拿延迟曲线做线性拟合，再按目标用户数与目标响应时间反解所需 GPU 数。</p>
+
+<pre data-lang="bash"># 第一步：采数据（并发 1,2,4,8,16,32，每档两遍）
+nat sizing calc --config_file $CONFIG_FILE --calc_output_dir $CALC_OUTPUT_DIR \
+  --concurrencies 1,2,4,8,16,32 --num_passes 2
+
+# 第二步：离线估算（8 卡测试机，目标 10 秒内响应，100 并发用户）
+nat sizing calc --offline_mode --calc_output_dir $CALC_OUTPUT_DIR \
+  --test_gpu_count 8 --target_workflow_runtime 10 --target_users 100</pre>
+
+    <p>官方给的经验值：<strong>并发档位至少 10 个</strong>，线性拟合才稳；档位太少会明显掉精度。数据集小于并发数时会自动复制补齐。</p>
+
+    <p>两个使用前提必须说清：</p>
+
+    <ul>
+      <li>它假设 LLM 跑在<b>隔离的 GPU 集群</b>上。对着公有云 API 测出来的数没有意义（性能波动掩盖了真实曲线）。</li>
+      <li>它算的是<b>推理侧</b>的 GPU 需求，不含训练 / 微调。</li>
+    </ul>
+
+    <h2>五、附加：Test Time Compute</h2>
+
+    <p>还有一个实验性的 <code>nat.experimental.test_time_compute</code> 包，思路是把"多花推理算力换质量"做成可编排的四段流水线：</p>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>阶段</th><th>作用</th><th>内置策略示例</th></tr></thead>
+        <tbody>
+          <tr><td>Search</td><td>生成多个候选方案 / prompt / 工具调用</td><td><code>single_shot_multi_plan</code>、<code>multi_llm_plan</code>、<code>multi_query_retrieval_search</code></td></tr>
+          <tr><td>Editing</td><td>精修候选</td><td><code>iterative_plan_refinement</code>、<code>llm_as_a_judge_editor</code></td></tr>
+          <tr><td>Scoring</td><td>打分</td><td><code>llm_based_plan_scorer</code>、<code>llm_based_agent_scorer</code></td></tr>
+          <tr><td>Selection</td><td>选优 / 合并</td><td><code>best_of_n_selector</code>、<code>threshold_selector</code>、<code>llm_based_output_merging_selector</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>自定义策略三步：写配置子类 → 实现 <code>StrategyBase</code> 子类 → 用 <code>@register_ttc_strategy</code> 注册。它是把"Best-of-N / 多轮反思"这类技巧从 prompt 层挪到编排层的做法。</p>
+
+    <h2>这套闭环的真实价值</h2>
+
+    <p>大多数 Agent 框架给你"能跑"；NAT 给你"能证明它跑得好，并知道为什么"。<strong>评测快照 + profiler 甘特图 + 参数搜索 + 容量测算</strong>四件套，恰好覆盖了一个 Agent 从 demo 到上线要回答的四个问题。</p>
+
+    <p>但也要认清代价：这四条都依赖<b>足够大的数据集和足够多的重复</b>，小样本下结论不可靠；sizing 依赖隔离的 GPU 环境；optimize 的成本随搜索空间线性上涨。它们不是"点一下就有答案"，而是"把实验工程化"。</p>
+
+    <h2>本篇要点</h2>
+    <ul>
+      <li><code>nat eval</code>：数据集成 json/jsonl/csv/xls/parquet；评估器分 Ragas（答案）与 Trajectory（过程）。</li>
+      <li>产物含三份配置快照，这是可复现的关键；<code>--endpoint</code> 可评测远端工作流。</li>
+      <li>profiler 输出六类文件，其中甘特图与并发尖峰分析最实用；Prediction Trie 服务推理侧调度。</li>
+      <li><code>nat optimize</code>：Optuna 调数值、遗传算法调 prompt，多目标标量化，靠重复次数抗波动。</li>
+      <li><code>nat sizing calc</code>：并发压测 + 线性拟合反推 GPU 数，要求隔离 GPU 环境与 ≥10 个并发档位。</li>
+    </ul>
+
+  </article>
+
+  <nav class="pager" id="pager"></nav>
+  <div class="foot"><span>模块 10 · 评测、剖析与容量规划</span><span>依据官方文档 v1.9</span></div>
+</div>
+</main>
+
+<script src="assets/nav.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

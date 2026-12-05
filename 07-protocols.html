@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>07 · MCP 与 A2A 双协议 · NeMo Agent Toolkit</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="07">
+<div class="progress"><i></i></div>
+<button class="menu-btn" aria-label="目录"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#12171c" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="scrim"></div>
+
+<main>
+<div class="wrap">
+  <header class="page-head">
+    <div class="crumb">模块 <b>07</b> / 协议与运行</div>
+    <h1>MCP 与 A2A 双协议</h1>
+    <p class="lede">两个协议，各两个方向：<b>既能当客户端去用别人的能力，也能当服务器把自己的能力发布出去</b>。这是 NAT 从"一个库"变成"生态节点"的地方，也是踩坑最密集的地方——传输方式、鉴权、身份隔离，每一处都能卡住。</p>
+    <div class="tags"><span class="tag">MCP</span><span class="tag">A2A</span><span class="tag">OAuth2</span><span class="tag">per-user</span></div>
+  </header>
+
+  <article class="prose">
+
+    <h2>四个象限</h2>
+
+    <div class="diagram">
+      <div class="grid c2" style="margin:0">
+        <div class="lbox hl"><b>① MCP Client</b><s>工作流作为宿主，把远程 MCP 服务器的工具动态注册成本地函数</s></div>
+        <div class="lbox hl"><b>② MCP Server</b><s>把工作流的工具发布成 MCP 工具，供 Claude Desktop / IDE 等外部宿主调用</s></div>
+        <div class="lbox"><b>③ A2A Client</b><s>把远程 Agent 当成一个函数调用，按 Agent Card 发现其技能</s></div>
+        <div class="lbox"><b>④ A2A Server</b><s>把工作流发布成可被发现、可被委派任务的 A2A Agent</s></div>
+      </div>
+      <p class="cap">MCP 管"工具"，A2A 管"Agent"；两者都是双向的</p>
+    </div>
+
+    <p>区别一句话说清：<strong>MCP 传递的是工具（函数签名 + 返回值），A2A 传递的是任务（自然语言目标 + 结果）</strong>。前者上游通常是一个服务，后者上游通常是一个 Agent。</p>
+
+    <h2>① MCP Client：动态发现工具</h2>
+
+    <p>装 <code>nvidia-nat[mcp]</code>。配置上它就是一个<b>函数组</b>——这一点很重要，意味着它天生支持 <code>include</code> / <code>exclude</code> / 命名空间那整套机制。</p>
+
+<pre data-lang="yaml">function_groups:
+  mcp_tools:
+    _type: mcp_client
+    server:
+      transport: streamable-http
+      url: "http://localhost:9901/mcp"
+    include:
+      - tool_a
+      - tool_b
+    tool_overrides:
+      tool_a:
+        alias: "tool_a_alias"
+        description: "Tool A description"
+
+workflow:
+  _type: react_agent
+  tool_names:
+    - mcp_tools</pre>
+
+    <h3>三种传输</h3>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>transport</th><th>需要的字段</th><th>适用</th></tr></thead>
+        <tbody>
+          <tr><td><code>streamable-http</code></td><td><code>url</code></td><td>生产默认；支持鉴权</td></tr>
+          <tr><td><code>sse</code></td><td><code>url</code></td><td>兼容旧服务器；<b>不支持鉴权</b></td></tr>
+          <tr><td><code>stdio</code></td><td><code>command</code> / <code>args</code> / <code>env</code></td><td>本地进程，如 <code>python</code>、<code>docker</code> 拉起一个 MCP server</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p><code>tool_overrides</code> 常被低估：MCP 服务器给的 <code>description</code> 往往写得很技术、面向人而不是面向模型。改写成"什么时候该用这个工具"，Agent 的选工具准确率会明显变化。</p>
+
+    <h3>命名规则：三层要连起来写</h3>
+
+    <p>函数组内的工具在全局注册表里是 <code>组名__工具名</code>。如果这个 MCP 服务器内部本身又是个函数组，名字会变成三层：</p>
+
+<pre data-lang="yaml">workflow:
+  _type: react_agent
+  tool_names:
+    - mcp_tools__calculator__add      # 组__组内组__函数</pre>
+
+    <p>规则是：<strong>只要经过函数组边界，就必须写全名</strong>。这也是为什么"直接引用整个组"（<code>tool_names: [mcp_tools]</code>）通常更省事——除非你要做精细的工具白名单。</p>
+
+    <h2>② MCP Server：两套运行时</h2>
+
+    <p>官方给了两个选择，差别在运行时实现而非能力：</p>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th></th><th>MCP SDK 运行时</th><th>FastMCP 运行时</th></tr></thead>
+        <tbody>
+          <tr><td>命令</td><td><code>nat mcp serve</code></td><td><code>nat fastmcp server run</code></td></tr>
+          <tr><td>依赖包</td><td><code>nvidia-nat-mcp</code></td><td><code>nvidia-nat-fastmcp</code></td></tr>
+          <tr><td>默认端口</td><td>9901（<code>/mcp</code>）</td><td>9902（<code>/mcp</code>）</td></tr>
+          <tr><td>成熟度</td><td>稳定</td><td><b>依赖 FastMCP3 beta，不建议生产</b></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+<pre data-lang="bash">nat mcp serve --config_file examples/getting_started/simple_calculator/configs/config.yml \
+  --host 0.0.0.0 --port 9901 --name "My MCP Server"
+
+# 只发布部分工具
+nat mcp serve --config_file config.yml --tool_names calculator</pre>
+
+    <div class="callout danger">
+      <b>SSE 传输的安全边界</b>
+      <p>官方明确写了：<strong>SSE 传输不支持鉴权</strong>。只能用于 localhost 本地开发，或放在一个做认证的反向代理之后。生产环境用 <code>streamable-http</code> 并配好认证。</p>
+    </div>
+
+    <p>想挂到自定义路径，不是靠命令行参数，而是在配置里改前端：</p>
+
+<pre data-lang="yaml">general:
+  front_end:
+    _type: mcp
+    base_path: /agent        # 变成 http://host:9901/agent/mcp</pre>
+
+    <h2>③ A2A Client：按 Agent Card 发现能力</h2>
+
+    <p>装 <code>nvidia-nat[a2a]</code>。A2A 的发现机制是<strong>Agent Card</strong>——一个公开的 JSON 元数据端点，描述这个 Agent 能做什么、需要什么鉴权。</p>
+
+<pre data-lang="yaml">function_groups:
+  currency_agent:
+    _type: a2a_client
+    url: http://localhost:11000
+    task_timeout: 60
+
+workflow:
+  _type: per_user_react_agent     # ← 注意必须是 per-user 工作流
+  tool_names:
+    - currency_agent
+  llm_name: nim_llm</pre>
+
+    <div class="callout warn">
+      <b>最容易卡住的一条约束</b>
+      <p>A2A client 是 <b>per-user 函数组</b>：每个用户有独立连接、鉴权与会话状态。因此<strong>使用它的工作流也必须是 per-user 的</strong>（如 <code>per_user_react_agent</code>，或自己用 <code>@register_per_user_function</code> 注册）。共享的 <code>react_agent</code> 不能直接用 A2A client——报错信息通常不会直说原因。</p>
+    </div>
+
+    <p>默认从 <code>/.well-known/agent-card.json</code> 取 Agent Card，可用 <code>agent_card_path</code> 覆盖。</p>
+
+    <h2>④ A2A Server：把工作流变成可发现 Agent</h2>
+
+<pre data-lang="bash">nat a2a serve --config_file config.yml \
+  --host 0.0.0.0 --port 11000 \
+  --name "Calculator Agent" \
+  --description "A calculator agent for mathematical operations"</pre>
+
+    <p>它做四件事：加载配置、在默认 <code>:10000</code> 起服务、把工作流发布成一个 Agent（<b>每个函数是一个 skill</b>）、在 <code>/.well-known/agent-card.json</code> 暴露能力描述。</p>
+
+    <p>注意 <code>--name</code> 与 <code>--description</code> 不是给人看的注释：它们会进 Agent Card，<strong>上游 Agent 就是靠这两段文字决定要不要把任务委派给你</strong>。</p>
+
+    <h2>鉴权：三套机制</h2>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>场景</th><th>机制</th><th>要点</th></tr></thead>
+        <tbody>
+          <tr><td>访问受保护的 MCP 服务器（交互式）</td><td><code>mcp_oauth2</code>（默认）</td><td>按 MCP OAuth2 规范做动态端点发现（RFC 9728 / 8414 / OIDC）与客户端注册（RFC 7591）；配合 <code>per_user_mcp_client</code> 实现首请求懒认证</td></tr>
+          <tr><td>访问受保护的 MCP 服务器（无头 / CI）</td><td>服务账号认证</td><td>用服务账号凭证换 token，不依赖交互</td></tr>
+          <tr><td>A2A 服务器保护</td><td>OAuth 2.1 授权码 + JWT</td><td>Agent Card 公开可读（用于发现安全要求），执行接口校验 JWT：JWKS 验签、自定义 scope（如 <code>calculator_a2a_execute</code>）、audience 校验</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>底层还有一层通用的 <b>API 认证 Provider</b>（实验性）：支持 OAuth 2.0 授权码与 API Key 两类客户端，凭证<strong>只在运行时载入内存，从不记录、不持久化</strong>，可在无头与服务器两种模式下工作。这是所有"工具要访问受保护外部 API"场景的统一入口。</p>
+
+    <p>A2A 的鉴权还有个设计细节值得学：<strong>Agent Card 本身不需要认证</strong>。客户端先匿名读卡、知道对方要什么认证，再发起流程——把"发现"和"授权"解耦，避免了"想连接却不知道该怎么认证"的死锁。</p>
+
+    <h2>身份解析：多用户场景的地基</h2>
+
+    <p>per-user 这条线贯穿了 MCP 与 A2A：</p>
+
+    <ul>
+      <li>每个用户独立实例、独立连接、独立凭证与状态</li>
+      <li>v1.9 收紧了 <code>user_id</code>：不再暴露给 LLM，改为框架侧解析</li>
+      <li>记忆工具、A2A client、MCP client 都遵循同一套身份模型</li>
+    </ul>
+
+    <p>这意味着<strong>"能不能做多租户"在 NAT 里不是一个可选特性，而是取决于你用 Shared 还是 per-user 版本的组件</strong>。选错版本，隔离性直接为零，而且往往要到渗透测试才被发现。</p>
+
+    <h2>选型：什么时候用哪个</h2>
+
+    <div class="grid c2">
+      <div class="card">
+        <h4>该用 MCP</h4>
+        <p>对方提供的是<b>确定性能力</b>：查数据库、读文件、调内部 API。工具签名清晰、结果结构化。你想让 Claude Desktop / IDE / 别的 Agent 复用你的工具。</p>
+      </div>
+      <div class="card">
+        <h4>该用 A2A</h4>
+        <p>对方提供的是<b>一个会思考的 Agent</b>：输入是自然语言目标，输出是任务结果。你无法预先定义它的工具集，也不需要——你只需要委派。</p>
+      </div>
+    </div>
+
+    <p>实践中常见的是叠加：A2A 把你的 Agent 发布出去，而这个 Agent 内部又用 MCP 接了一堆工具。协议栈是分层的，不是二选一。</p>
+
+    <h2>本篇要点</h2>
+    <ul>
+      <li>四个象限：MCP client/server、A2A client/server；MCP 传工具，A2A 传任务。</li>
+      <li>MCP client 就是函数组，支持 include/exclude 与工具描述改写（<code>tool_overrides</code>）。</li>
+      <li>两个 MCP server 运行时：9901 的 SDK 版可用，9902 的 FastMCP 版仍是 beta。</li>
+      <li>A2A client 必须配 per-user 工作流，这是硬约束而非建议。</li>
+      <li>SSE 传输无鉴权；生产用 streamable-http + OAuth2。</li>
+    </ul>
+
+  </article>
+
+  <nav class="pager" id="pager"></nav>
+  <div class="foot"><span>模块 07 · MCP 与 A2A 双协议</span><span>依据官方文档 v1.9</span></div>
+</div>
+</main>
+
+<script src="assets/nav.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>
