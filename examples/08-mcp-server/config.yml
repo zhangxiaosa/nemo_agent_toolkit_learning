@@ -1,0 +1,28 @@
+# 08 · 把自己的工具发布成 MCP
+#
+# 这份配置有两个用途：
+#   1) 直接跑：nat run，验证工作流本身
+#   2) 当服务：nat mcp serve，把这个工作流的工具发布给 Claude Desktop / IDE / 别的 Agent
+#
+# 起服务：nat mcp serve --config_file examples/08-mcp-server/config.yml --port 9901
+
+function_groups:
+  calculator:
+    _type: calculator
+
+functions:
+  current_datetime:
+    _type: current_datetime
+
+llms:
+  nim_llm:
+    _type: nim
+    model_name: nvidia/nemotron-3-super-120b-a12b
+    temperature: 0.0
+
+workflow:
+  _type: tool_calling_agent
+  tool_names: [calculator, current_datetime]
+  llm_name: nim_llm
+  verbose: true
+  handle_tool_errors: true

@@ -1,0 +1,37 @@
+# 04 · 确定性流水线
+#
+# 三个 chat_completion 串成一条线：前一个的输出 = 后一个的输入。
+# 全程不需要 LLM 做调度决策 —— 走哪条路是配置写死的，因此完全可预测、可测试。
+#
+# 跑：nat run --config_file examples/04-sequential/config.yml --input "把这段话改写成正式邮件：明天开会改到下午三点"
+
+functions:
+  # ① 提炼要点
+  extract_points:
+    _type: chat_completion
+    llm_name: nim_llm
+    system_prompt: "从用户的原文中提取 3 条要点，每条一行，不要任何解释。"
+
+  # ② 改写成正式语气
+  rewrite_formal:
+    _type: chat_completion
+    llm_name: nim_llm
+    system_prompt: "把上一步的要点改写成正式邮件语气，保留全部信息，不要增删事实。"
+
+  # ③ 加格式
+  add_signature:
+    _type: chat_completion
+    llm_name: nim_llm
+    system_prompt: "给上一步的内容补上称呼与落款占位符（[姓名] / [日期]），只输出最终邮件正文。"
+
+llms:
+  nim_llm:
+    _type: nim
+    model_name: nvidia/nemotron-3-super-120b-a12b
+    temperature: 0.2
+
+workflow:
+  _type: sequential_executor
+  tool_list: [extract_points, rewrite_formal, add_signature]
+  raise_type_incompatibility: false   # 类型接不上时先放行，便于调试
+  return_error_on_exception: false    # 某步失败不中断整条线，把错误当结果往下传

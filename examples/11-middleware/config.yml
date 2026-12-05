@@ -1,0 +1,54 @@
+# 11 · 中间件三件套
+#
+# 缓存、超时、熔断：三个"每个函数都要写一遍"的东西，改成挂载式。
+# 重点是 cache 的 enabled_mode: eval —— 只在评测时生效，不污染生产调用。
+#
+# 跑：nat run --config_file examples/11-middleware/config.yml --input "现在几点"
+
+middleware:
+  # ① 精确缓存：同样输入直接命中，不重复调 LLM
+  llm_cache:
+    _type: cache
+    enabled_mode: always
+    similarity_threshold: 1.0        # 1.0 = 精确匹配，最快；0.95 = 模糊匹配（difflib）
+
+  # ② 评测专用缓存：只在 Context.is_evaluating 为真时生效
+  eval_cache:
+    _type: cache
+    enabled_mode: eval
+    similarity_threshold: 1.0
+
+  # ③ 超时：LLM 慢就一直等着是常见的雪崩起点
+  llm_timeout:
+    _type: timeout
+    timeout: 30.0
+    timeout_message: "模型响应超时，请重试或换更短的问题。"
+    register_llms: true              # 连 LLM 调用也纳入
+
+  # ④ 熔断：下游连续失败就快速短路，别再排队等死
+  tool_breaker:
+    _type: circuit_breaker
+    failure_threshold: 3
+    cooldown_period: 60.0
+    half_open_success_threshold: 1
+    probe_timeout: 5.0
+    circuit_breaker_message: "下游服务暂时不可用，请稍后重试。"
+
+functions:
+  current_datetime:
+    _type: current_datetime
+    middleware: ["llm_cache", "llm_timeout"]
+
+llms:
+  nim_llm:
+    _type: nim
+    model_name: nvidia/nemotron-3-super-120b-a12b
+    temperature: 0.0
+    middleware: ["llm_timeout"]
+
+workflow:
+  _type: react_agent
+  tool_names: [current_datetime]
+  llm_name: nim_llm
+  verbose: true
+  tool_call_max_retries: 1

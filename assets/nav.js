@@ -42,8 +42,13 @@ const PAGES = [
     tags:["Plugin","扩展"] },
   { id:"13", file:"13-strategy.html",  group:"扩展与决策",
     title:"与 Intel EAT 的对比与选型", short:"定位差异、能力矩阵、弃用后的迁移路线",
-    tags:["对比","选型"] }
+    tags:["对比","选型"] },
+  { id:"14", file:"examples/index.html", group:"扩展与决策",
+    title:"示例与 Demo", short:"13 个可直接抄的配置骨骼",
+    tags:["Demo","配置"] }
 ];
+
+const BASE = (typeof window !== "undefined" && window.NAT_BASE) || "";
 
 const SITE = {
   name: "NeMo Agent Toolkit",
@@ -64,7 +69,7 @@ const SITE = {
 
   let html = `
   <div class="sb-top">
-    <a class="brand" href="index.html" style="border:0">
+    <a class="brand" href="${BASE}index.html" style="border:0">
       <div class="brand-mark">NV</div>
       <div class="brand-txt"><b>${SITE.name}</b><span>${SITE.sub}</span></div>
     </a>
@@ -74,13 +79,13 @@ const SITE = {
     </div>
   </div>
   <nav class="sb-nav" id="navList">
-    <a class="sb-link ${cur==='home'?'active':''}" href="index.html" data-key="首页 概览 导航 home"><em>00</em><span>首页 · 模块地图</span></a>`;
+    <a class="sb-link ${cur==='home'?'active':''}" href="${BASE}index.html" data-key="首页 概览 导航 home"><em>00</em><span>首页 · 模块地图</span></a>`;
 
   groups.forEach(g => {
     html += `<div class="sb-group">${g.name}</div>`;
     g.items.forEach(p => {
       const act = (cur === p.id) ? "active" : "";
-      html += `<a class="sb-link ${act}" href="${p.file}" data-key="${p.id} ${p.title} ${p.short} ${p.tags.join(' ')}">
+      html += `<a class="sb-link ${act}" href="${BASE}${p.file}" data-key="${p.id} ${p.title} ${p.short} ${p.tags.join(' ')}">
         <em>${p.id}</em><span>${p.title}</span></a>`;
     });
   });
@@ -122,7 +127,7 @@ const SITE = {
       next = i < PAGES.length-1 ? PAGES[i+1] : null;
     }
     pager.innerHTML =
-      (prev ? `<a class="prev" href="${prev.file}"><span>← 上一节</span><b>${prev.title}</b></a>` : `<a class="empty"></a>`) +
-      (next ? `<a class="next" href="${next.file}"><span>下一节 →</span><b>${next.title}</b></a>` : `<a class="empty"></a>`);
+      (prev ? `<a class="prev" href="${BASE}${prev.file}"><span>← 上一节</span><b>${prev.title}</b></a>` : `<a class="empty"></a>`) +
+      (next ? `<a class="next" href="${BASE}${next.file}"><span>下一节 →</span><b>${next.title}</b></a>` : `<a class="empty"></a>`);
   }
 })();

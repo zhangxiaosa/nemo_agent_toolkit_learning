@@ -1,0 +1,35 @@
+# 03 · Tool Calling + 函数组
+#
+# 演示两件事：
+#   1) tool_calling_agent：走模型原生 function calling，而不是 ReAct 的文本格式
+#   2) function_groups：calculator 是一组函数（add/multiply/...），共享一份配置
+#
+# 跑：nat run --config_file examples/03-calculator/config.yml --input "3 乘以 7 再加 2 是多少"
+
+function_groups:
+  calculator:
+    _type: calculator
+
+functions:
+  current_datetime:
+    _type: current_datetime
+
+  math_agent:
+    _type: tool_calling_agent
+    tool_names: [calculator]
+    llm_name: nim_llm
+    description: "Useful for arithmetic: addition, subtraction, multiplication, division."
+    verbose: true
+
+llms:
+  nim_llm:
+    _type: nim
+    model_name: nvidia/nemotron-3-super-120b-a12b
+    temperature: 0.0
+
+workflow:
+  _type: tool_calling_agent
+  tool_names: [math_agent, current_datetime]   # 内层 Agent 作为一个工具给外层用
+  llm_name: nim_llm
+  verbose: true
+  handle_tool_errors: true                      # 工具报错回喂给模型，而不是直接中断

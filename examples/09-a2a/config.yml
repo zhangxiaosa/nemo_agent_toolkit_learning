@@ -1,0 +1,26 @@
+# 09 · A2A 跨 Agent 委派
+#
+# 两个 Agent 域：本地是"调度方"，远端是一个"汇率查询 Agent"。
+# 关键约束：a2a_client 是 per-user 函数组，所以使用它的工作流也必须是 per-user 的。
+# 用共享版的 react_agent 会直接失败 —— 这是最容易卡住的一条。
+#
+# 第一步：在另一个终端起远端 Agent（见 README）
+# 第二步：nat run --config_file examples/09-a2a/config.yml --input "100 美元能换多少人民币"
+
+function_groups:
+  currency_agent:
+    _type: a2a_client
+    url: http://localhost:11000
+    task_timeout: 60
+
+llms:
+  nim_llm:
+    _type: nim
+    model_name: nvidia/nemotron-3-super-120b-a12b
+    temperature: 0.0
+
+workflow:
+  _type: per_user_react_agent        # 必须是 per-user，不能用共享的 react_agent
+  tool_names: [currency_agent]
+  llm_name: nim_llm
+  verbose: true

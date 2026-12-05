@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nat-wordcount"
+version = "0.1.0"
+description = "Minimal NeMo Agent Toolkit function plugin: word frequency counter"
+requires-python = ">=3.11"
+dependencies = ["nvidia-nat"]
+
+# 关键：entry point 让 NAT 在 import 时自动发现这个包。
+# 这个 group 名请以你安装的版本为准 —— 官方插件的写法可以直接看：
+#   pip show -f nvidia-nat-langchain | grep entry_points
+# 或者去 site-packages 里翻那个包的 *.dist-info/entry_points.txt
+[project.entry-points."nat.plugins"]
+nat_wordcount = "nat_wordcount:wordcount"
+
+[tool.setuptools]
+packages = ["nat_wordcount"]

@@ -1,0 +1,38 @@
+# 02 · 最小 ReAct
+#
+# 官方 hello world 的等价形态：一个 ReAct Agent + 两个工具。
+# 这是"模型自己决定调哪个工具、调几次"的最小完整闭环。
+#
+# 跑：export NVIDIA_API_KEY=...
+#     nat run --config_file examples/02-hello-react/config.yml --input "What is LangSmith?"
+
+functions:
+  webpage_query:
+    _type: webpage_query
+    webpage_url: https://docs.smith.langchain.com
+    description: "Search for information about LangSmith. For any questions about LangSmith, you must use this tool!"
+    embedder_name: nemotron_embed
+    chunk_size: 512
+
+  current_datetime:
+    _type: current_datetime
+
+llms:
+  nim_llm:
+    _type: nim
+    model_name: nvidia/nemotron-3-super-120b-a12b
+    temperature: 0.0
+    max_tokens: 1024
+
+embedders:
+  nemotron_embed:
+    _type: nim
+    model_name: nvidia/nemotron-3-embed-1b
+
+workflow:
+  _type: react_agent
+  tool_names: [webpage_query, current_datetime]
+  llm_name: nim_llm
+  verbose: true                        # 打印 ReAct 的思考-行动-观察循环
+  max_tool_calls: 5                    # 默认 15，这里收紧一点便于观察
+  parse_agent_response_max_retries: 2   # 输出格式解析失败时的重试次数

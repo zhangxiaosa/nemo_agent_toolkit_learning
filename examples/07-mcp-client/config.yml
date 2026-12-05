@@ -1,0 +1,35 @@
+# 07 · 作为 MCP 宿主
+#
+# 关键认知：mcp_client 在 NAT 里是一个【函数组】，不是一种特殊工作流。
+# 所以它天然支持 include / exclude / 命名空间 / tool_overrides。
+#
+# 跑之前先起一个 MCP server：
+#   nat mcp serve --config_file examples/08-mcp-server/config.yml
+# 然后：
+#   nat run --config_file examples/07-mcp-client/config.yml --input "现在几点"
+
+function_groups:
+  local_mcp:
+    _type: mcp_client
+    server:
+      transport: streamable-http          # 生产用这个；sse 不支持鉴权；stdio 拉起本地进程
+      url: "http://localhost:9901/mcp"
+    include:
+      - calculator
+      - current_datetime
+    tool_overrides:
+      calculator:
+        alias: "calc"
+        description: "执行加减乘除。只用于数值计算，不要用于日期或单位换算。"
+
+llms:
+  nim_llm:
+    _type: nim
+    model_name: nvidia/nemotron-3-super-120b-a12b
+    temperature: 0.0
+
+workflow:
+  _type: react_agent
+  tool_names: [local_mcp]        # 整体引用函数组：拿到组内全部可用工具
+  llm_name: nim_llm
+  verbose: true

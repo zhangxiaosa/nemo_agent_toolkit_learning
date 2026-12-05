@@ -1,0 +1,24 @@
+# 01 · 零成本冒烟
+#
+# 目的：在花任何 API 额度之前，先确认 nat 能加载配置、能跑通函数链。
+# 用 nat_test_llm 替代真实模型：它按 response_seq 循环吐固定文本，完全不调外部 API。
+#
+# 跑：nat run --config_file examples/01-smoke/config.yml --input "hello"
+
+functions:
+  current_datetime:
+    _type: current_datetime
+
+llms:
+  fake_llm:
+    _type: nat_test_llm
+    response_seq:
+      - "第一条固定回复"
+      - "第二条固定回复"
+      - "第三条固定回复"
+    delay_ms: 0          # 想模拟慢模型就调大，比如 800
+
+workflow:
+  _type: chat_completion
+  llm_name: fake_llm
+  system_prompt: "你是一个只做回声的助手，请简短回答。"

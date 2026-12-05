@@ -1,0 +1,30 @@
+# 13 · 包装一个已有的 LangGraph 图
+#
+# langgraph_wrapper 是把"存量 LangGraph 工程"接进 NAT 的唯一入口。
+# 它不改编排逻辑，只是给图套一层 NAT 的输入/输出合同，让图能出现在 YAML 里。
+#
+# 跑：export OPENAI_API_KEY=...
+#     nat run --config_file examples/13-langgraph/config.yml --input "把这段话整理成邮件：项目延期两周"
+
+functions:
+  # 包装后的图，对外就是一个普通函数
+  mail_writer:
+    _type: langgraph_wrapper
+    dependencies: ["examples/13-langgraph/graph.py:build_graph"]
+    graph: graph
+    env:
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+
+llms:
+  nim_llm:
+    _type: nim
+    model_name: nvidia/nemotron-3-super-120b-a12b
+    temperature: 0.0
+
+workflow:
+  # 外层仍然可以是 NAT 的原生 Agent，把包装后的图当工具调
+  _type: tool_calling_agent
+  tool_names: [mail_writer]
+  llm_name: nim_llm
+  verbose: true
+  handle_tool_errors: true

@@ -1,0 +1,26 @@
+# 12 · 用自己写的插件
+#
+# 前提：先把这个包装上
+#   pip install -e examples/12-plugin/
+# 然后 _type: word_count 才是合法类型。
+#
+# 跑：nat run --config_file examples/12-plugin/config.yml --input "..."
+
+functions:
+  word_count:
+    _type: word_count
+    min_length: 3
+    top_k: 8
+
+llms:
+  nim_llm:
+    _type: nim
+    model_name: nvidia/nemotron-3-super-120b-a12b
+    temperature: 0.0
+
+workflow:
+  _type: tool_calling_agent
+  tool_names: [word_count]
+  llm_name: nim_llm
+  verbose: true
+  handle_tool_errors: true

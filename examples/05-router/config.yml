@@ -1,0 +1,37 @@
+# 05 · Router 分流
+#
+# 单轮路由 + 单分支执行：一次 LLM 调用决定走哪条路，然后只跑那一条。
+# 这是所有范式里唯一"不需要多轮"的，也最容易因为 description 写得含糊而走错。
+#
+# 跑：nat run --config_file examples/05-router/config.yml --input "帮我看下这个报错怎么修"
+
+functions:
+  code_advisor:
+    _type: chat_completion
+    llm_name: nim_llm
+    description: "处理编程与报错排查类问题：错误日志、编译失败、运行时异常、代码审查。"
+    system_prompt: "你是资深工程师。先判断错误类型，再给出最小修复方案，附上代码片段。"
+
+  infra_advisor:
+    _type: chat_completion
+    llm_name: nim_llm
+    description: "处理服务器、部署、容器、网络配置类问题：K8s、Docker、Nginx、端口、证书。"
+    system_prompt: "你是运维专家。先确认环境，再给排查步骤，按可能性排序。"
+
+  doc_advisor:
+    _type: chat_completion
+    llm_name: nim_llm
+    description: "处理文档写作、翻译、润色、格式排版类请求。"
+    system_prompt: "你是编辑。保留原意与事实，只调整表达与结构。"
+
+llms:
+  nim_llm:
+    _type: nim
+    model_name: nvidia/nemotron-3-super-120b-a12b
+    temperature: 0.0
+
+workflow:
+  _type: router_agent
+  branches: [code_advisor, infra_advisor, doc_advisor]
+  llm_name: nim_llm
+  detailed_logs: true

@@ -1,0 +1,33 @@
+# 06 · 并行多视角
+#
+# 同一份输入扇出给三个 Agent 并发处理，结果作为追加的文本块汇总。
+# 适合"一条内容要同时从多个角度判断"，而不是"把任务拆成子任务"。
+#
+# 跑：nat run --config_file examples/06-parallel/config.yml --input "$(cat 一份产品需求文档.txt)"
+
+functions:
+  feasibility_review:
+    _type: chat_completion
+    llm_name: nim_llm
+    system_prompt: "从技术可行性角度评审：实现难度、依赖风险、需要多少人日。只给结论与依据。"
+
+  cost_review:
+    _type: chat_completion
+    llm_name: nim_llm
+    system_prompt: "从成本角度评审：算力、人力、采购、运维。给出量级估算，不要精确到元。"
+
+  risk_review:
+    _type: chat_completion
+    llm_name: nim_llm
+    system_prompt: "从风险角度评审：合规、安全、供应商锁定、交付延期。按严重程度排序。"
+
+llms:
+  nim_llm:
+    _type: nim
+    model_name: nvidia/nemotron-3-super-120b-a12b
+    temperature: 0.3
+
+workflow:
+  _type: parallel_executor
+  tool_list: [feasibility_review, cost_review, risk_review]
+  detailed_logs: true

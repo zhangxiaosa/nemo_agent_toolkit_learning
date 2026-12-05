@@ -1,0 +1,22 @@
+# 09 的远端部分：一个"汇率 Agent"，用同一份 NAT 配置起成 A2A 服务
+#
+# 起服务：
+#   nat a2a serve --config_file examples/09-a2a-server.yml \
+#     --port 11000 --name "Currency Agent" \
+#     --description "查询与换算货币汇率，支持 USD/CNY/EUR/JPY。"
+
+functions:
+  current_datetime:
+    _type: current_datetime
+
+llms:
+  nim_llm:
+    _type: nim
+    model_name: nvidia/nemotron-3-super-120b-a12b
+    temperature: 0.0
+
+workflow:
+  _type: react_agent
+  tool_names: [current_datetime]
+  llm_name: nim_llm
+  verbose: true

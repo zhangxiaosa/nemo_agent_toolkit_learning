@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>14 · 示例与 Demo · NeMo Agent Toolkit</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script>window.NAT_BASE = "../";</script>
+</head>
+<body data-page="14">
+<div class="progress"><i></i></div>
+<button class="menu-btn" aria-label="目录"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#12171c" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="scrim"></div>
+
+<main>
+<div class="wrap">
+  <header class="page-head">
+    <div class="crumb">模块 <b>14</b> / 扩展与决策</div>
+    <h1>示例与 Demo</h1>
+    <p class="lede">13 个最小配置骨骼。每个目录只放跑起来需要的最小集合：一份 <code>config.yml</code>，外加必要的 Python 或数据集。<b>目的是照着改，不是照抄</b>——这些不是能直接上生产的工程。</p>
+    <div class="tags"><span class="tag">config.yml</span><span class="tag">可复制</span><span class="tag">13 个样例</span></div>
+  </header>
+
+  <article class="prose">
+
+    <div class="callout danger">
+      <b>前提没变。</b>工具包已在 2026-10 弃用、2026 年底 EOL。下面这些配置用来理解机制，不要当成长期依赖。所有 demo 都在 <code>examples/</code> 下，命令从仓库根目录执行。
+    </div>
+
+    <h2>先跑哪三个</h2>
+
+    <p>如果只挑三个跑，按这个顺序：<b>01 确认环境通、02 确认模型通、03 确认工具通</b>。三关过了，后面都是组合问题。</p>
+
+    <pre data-lang="bash">uv pip install "nvidia-nat[langchain]"
+export NVIDIA_API_KEY=&lt;build.nvidia.com 申请的密钥&gt;
+
+nat run --config_file examples/01-smoke/config.yml --input "hello"
+nat run --config_file examples/02-hello-react/config.yml --input "What is LangSmith?"
+nat run --config_file examples/03-calculator/config.yml --input "3 乘以 7 再加 2 是多少"</pre>
+
+    <h2>全表</h2>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>#</th><th>目录</th><th>演示什么</th><th>需要密钥</th><th>额外依赖</th></tr></thead>
+        <tbody>
+          <tr><td>01</td><td><code>01-smoke</code></td><td>零成本冒烟：测试 LLM + 确定性输出</td><td>否</td><td>核心包</td></tr>
+          <tr><td>02</td><td><code>02-hello-react</code></td><td>最小 ReAct，两个工具</td><td>是</td><td>langchain</td></tr>
+          <tr><td>03</td><td><code>03-calculator</code></td><td>Tool Calling + 函数组嵌套</td><td>是</td><td>langchain</td></tr>
+          <tr><td>04</td><td><code>04-sequential</code></td><td>确定性流水线，不用 LLM 调度</td><td>是</td><td>langchain</td></tr>
+          <tr><td>05</td><td><code>05-router</code></td><td>单轮路由分流</td><td>是</td><td>langchain</td></tr>
+          <tr><td>06</td><td><code>06-parallel</code></td><td>扇出多视角、扇入拼接</td><td>是</td><td>langchain</td></tr>
+          <tr><td>07</td><td><code>07-mcp-client</code></td><td>作为 MCP 宿主接远程工具</td><td>视上游</td><td>mcp</td></tr>
+          <tr><td>08</td><td><code>08-mcp-server</code></td><td>把自己的工具发布成 MCP</td><td>是</td><td>mcp</td></tr>
+          <tr><td>09</td><td><code>09-a2a</code></td><td>跨 Agent 委派（per-user 硬约束）</td><td>是</td><td>a2a、langchain</td></tr>
+          <tr><td>10</td><td><code>10-eval</code></td><td>数据集回归 + 两个评估器</td><td>是</td><td>eval</td></tr>
+          <tr><td>11</td><td><code>11-middleware</code></td><td>缓存 / 超时 / 熔断三件套</td><td>是</td><td>langchain</td></tr>
+          <tr><td>12</td><td><code>12-plugin</code></td><td>自己写一个函数插件（含打包）</td><td>否</td><td>核心包</td></tr>
+          <tr><td>13</td><td><code>13-langgraph</code></td><td>包装已有 LangGraph 图</td><td>视图而定</td><td>langchain、langgraph</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>第一组：验证环境（01）</h2>
+
+    <p>用 <code>nat_test_llm</code> 替代真实模型，按固定序列吐文本、完全不调外部 API。这一组的价值在于<b>把"代码错"和"密钥错"一刀切开</b>——这也是官方推荐的 CI 用法。</p>
+
+    <pre data-lang="yaml">llms:
+  fake_llm:
+    _type: nat_test_llm
+    response_seq: ["第一条固定回复", "第二条固定回复"]
+    delay_ms: 0
+
+workflow:
+  _type: chat_completion
+  llm_name: fake_llm</pre>
+
+    <p class="cap">详见 <code>examples/01-smoke/README.md</code>。想模拟慢模型，把 <code>delay_ms</code> 调到 800 再配合 <code>nat serve</code>。</p>
+
+    <h2>第二组：三种编排（04 / 05 / 06）</h2>
+
+    <p>这一组放在一起看，因为它们回答了同一个问题：<b>不确定性和确定性，各放在哪一层</b>。</p>
+
+    <div class="grid c3">
+      <div class="card">
+        <div class="num">04 Sequential</div>
+        <h4>路径写死</h4>
+        <p>固定三步串行，不做任何模型决策。最容易上生产：可单元测试、成本可预算、不会跳步。代价是不能处理分支。</p>
+        <p><code>tool_list</code> + 两个布尔开关控制"类型不兼容要不要炸、异常要不要中断"。</p>
+      </div>
+      <div class="card">
+        <div class="num">05 Router</div>
+        <h4>一次决策</h4>
+        <p>一次 LLM 调用决定走哪条路，然后只跑那一条。成败几乎全在分支 <code>description</code> 的<b>互斥性</b>上。</p>
+        <p>写"处理技术问题"这种宽描述，等于把路由结果变成随机。</p>
+      </div>
+      <div class="card">
+        <div class="num">06 Parallel</div>
+        <h4>并发多视角</h4>
+        <p>同一输入扇出给多个 Agent，结果<b>文本块追加</b>而非结构化合并。想拿 JSON 得再接一个汇总函数。</p>
+        <p>延迟降了，token 一分没省——适合"延迟敏感、预算宽松"。</p>
+      </div>
+    </div>
+
+    <p>三者的分界线很清楚：<b>路径要不要变</b>（Sequential 不变 / Router 变一次 / Parallel 同时走多条）、<b>谁在决策</b>（配置 / 模型 / 都不需要）。</p>
+
+    <h2>第三组：协议与对外（07 / 08 / 09）</h2>
+
+    <p>三个 demo 串起来正好是一条完整的互操作链：<b>07 当宿主、08 当服务端、09 换一种协议做 Agent 间委派</b>。</p>
+
+    <div class="grid c2">
+      <div class="card">
+        <h4>07 · 作为 MCP 宿主</h4>
+        <p><code>mcp_client</code> 在 NAT 里就是个<b>函数组</b>，所以 <code>include</code> / <code>exclude</code> / <code>tool_overrides</code> 全部可用。最值钱的是 <code>tool_overrides.alias+description</code>——服务端的 description 通常写给人的，改写成"什么时候该用"，选工具准确率会明显变化。</p>
+        <p>命名规则：整体 <code>local_mcp</code>，单引 <code>local_mcp__calculator</code>，跨组三层 <code>local_mcp__group__add</code>。</p>
+      </div>
+      <div class="card">
+        <h4>08 · 发布为 MCP</h4>
+        <p>一份配置两种身份：<code>nat run</code> 是工作流，<code>nat mcp serve</code> 是服务（9901 / <code>/mcp</code>）。</p>
+        <p><b>SSE 传输不支持鉴权</b>，生产必须 <code>streamable-http</code>；<code>--tool_names</code> 用来收窄暴露面。</p>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <b>09 有个硬约束。</b><code>a2a_client</code> 是 per-user 函数组，所以用它的工作流必须是 <code>per_user_react_agent</code>，共享版 <code>react_agent</code> 会失败，而且报错信息不会明说原因。这是这个 demo 主要在讲的一件事。
+    </div>
+
+    <p>MCP 传的是<b>工具</b>（函数签名 + 返回值），A2A 传的是<b>任务</b>（自然语言目标 + 结果）。两者不是二选一，实践中常叠加：A2A 把你发布出去，你内部用 MCP 接工具。</p>
+
+    <h2>第四组：质量与治理（10 / 11）</h2>
+
+    <div class="grid c2">
+      <div class="card">
+        <h4>10 · 评测回归</h4>
+        <p>数据集 + 评估器 + <code>--reps</code>。真正值得看的是三份 config 快照（<code>original</code> / <code>effective</code> / <code>metadata</code>）——它解决了"上次那个分怎么来的"。</p>
+        <p>Ragas 问"答案对不对"，Trajectory 问"<b>过程</b>对不对"。后者是唯一能抓住"答案蒙对但步骤荒谬"的手段，也最容易撞 429。</p>
+      </div>
+      <div class="card">
+        <h4>11 · 中间件三件套</h4>
+        <p>缓存 / 超时 / 熔断改成挂载式。关键在 <code>enabled_mode: eval</code>——只在跑评测时生效，不污染生产调用。</p>
+        <p>熔断三态 CLOSED / OPEN / HALF_OPEN，且<b>按工具独立计态</b>：一个下游挂了不会连带熔断别的工具。</p>
+      </div>
+    </div>
+
+    <h2>第五组：扩展存量（12 / 13）</h2>
+
+    <div class="grid c2">
+      <div class="card">
+        <h4>12 · 自己写函数插件</h4>
+        <p>三段式：配置类（决定 YAML 能写什么）→ 构建函数（生成器，<b>前面的代码只跑一次</b>）→ 注册装饰器（绑定 <code>_type</code> 名）。</p>
+        <p>三个易错点：<code>name</code> 与 <code>_type</code> 不逐字符一致、函数注解写宽了导致工具 schema 为空、entry point 的 group 名写错。</p>
+      </div>
+      <div class="card">
+        <h4>13 · 包装已有 LangGraph</h4>
+        <p><code>dependencies: ["file.py:build_graph"]</code> 里的冒号后是<b>工厂函数名</b>，不是变量名；路径相对执行 <code>nat</code> 的目录。</p>
+        <p>价值在于存量资产不重写就进新体系，代价是 state 类型转换——把图设计成"单字符串进、单字符串出"最省事。</p>
+      </div>
+    </div>
+
+    <h2>三个必踩的坑</h2>
+
+    <ul>
+      <li><b><code>nat: command not found</code></b> —— 装的是 <code>nvidia-nat-core</code> 而不是元包，或 venv 没激活。</li>
+      <li><b>跑起来没反应也不报错</b> —— 八成是 <code>NVIDIA_API_KEY</code> 没进环境。<code>${VAR}</code> 未设置时是<b>静默空串</b>，不会中断加载，所以错误会推迟到第一次真实调用才出现。</li>
+      <li><b><code>_type: xxx</code> 找不到类型</b> —— 对应 extra 没装。先跑 <code>nat info components -t function</code> 和 <code>-t function_group</code>，看环境里到底有什么，比猜快。</li>
+    </ul>
+
+    <h2>怎么用这些 demo</h2>
+
+    <ol>
+      <li><b>抄骨架，不要抄内容。</b>每个 <code>config.yml</code> 的段落结构是稳定的，模型名、prompt、工具名都要换成你自己的。</li>
+      <li><b>先读该目录的 <code>README.md</code>。</b>命令、期望输出、以及"这个 demo 到底在说什么坑"都在里面，<code>config.yml</code> 里的注释只讲字段本身。</li>
+      <li><b>改一个变量再跑一次。</b>比如把 05 的某个 description 改宽，看路由怎么变；把 04 的 <code>raise_type_incompatibility</code> 打开，看构建期报错。这比读十页文档有效。</li>
+    </ol>
+
+  </article>
+
+  <nav class="pager" id="pager"></nav>
+  <div class="foot"><span>模块 14 · 示例与 Demo</span><span>基于官方文档 v1.9 整理</span></div>
+</div>
+</main>
+
+<script src="../assets/nav.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>
