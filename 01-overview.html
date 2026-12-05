@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>01 · 项目定位与架构总览 · NeMo Agent Toolkit</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="01">
+<div class="progress"><i></i></div>
+<button class="menu-btn" aria-label="目录"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#12171c" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="scrim"></div>
+
+<main>
+<div class="wrap">
+  <header class="page-head">
+    <div class="crumb">模块 <b>01</b> / 总览</div>
+    <h1>项目定位与架构总览</h1>
+    <p class="lede">NeMo Agent Toolkit 自称"灵活、轻量、统一的库"，这个定位需要翻译：它不生产 Agent，它生产<b>让 Agent 能被企业接住的那层粘合剂</b>。先把这个边界说清楚，后面九个模块才有意义。</p>
+    <div class="tags"><span class="tag">Framework Agnostic</span><span class="tag">Function 抽象</span><span class="tag">v1.9</span><span class="tag r">已弃用</span></div>
+  </header>
+
+  <article class="prose">
+
+    <h2>它解决的是哪一段问题</h2>
+
+    <p>企业里的 Agent 落地通常撞上同一堵墙：LangGraph 写出来的图跑得通，但要接到公司的模型网关、要接三个内部工具、要让运维看到 trace、要能跑回归评测、要能算出需要几张卡——这些事没有一件属于"编排框架"的职责，每件都要自己写一遍胶水。</p>
+
+    <p>NeMo Agent Toolkit（下文简称 NAT）选择站在<strong>框架与基础设施之间</strong>，把这堆胶水抽象成统一的东西：</p>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>你原本要自己写的</th><th>NAT 里的对应抽象</th></tr></thead>
+        <tbody>
+          <tr><td>工具注册、参数 schema、LLM 调用格式适配</td><td><a href="04-functions.html">Function</a>：类型安全 + Pydantic schema + 双输出模式</td></tr>
+          <tr><td>换模型要改一遍代码</td><td><a href="05-models.html">LLM Provider</a>：<code>_type: nim / openai / azure_openai / …</code>，只换一行</td></tr>
+          <tr><td>配置散落在各个 <code>config.py</code> / 环境变量</td><td><a href="03-config.html">YAML 配置</a>：函数、模型、工作流、评测、遥测集中声明</td></tr>
+          <tr><td>给每个 Agent 写一遍重试、超时、缓存</td><td><a href="09-observability.html">Middleware</a>：缓存 / 超时 / 熔断 / HITL 作为可组装组件</td></tr>
+          <tr><td>自己埋点接 LangSmith / Phoenix</td><td><a href="09-observability.html">Telemetry</a>：事件流 + 一家一个 exporter</td></tr>
+          <tr><td>拿什么证明改完没退化</td><td><a href="10-evaluation.html">nat eval</a>：数据集 + 评估器 + 可复现的配置快照</td></tr>
+          <tr><td>上线前估算要多少 GPU</td><td><a href="10-evaluation.html">Sizing Calculator</a>：基于压测曲线反推集群规模</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>官方给的四个卖点是 <strong>框架无关、可复用、快速开发、可剖析</strong>。前三个是设计目标，第四个才是它真正区别于"另一个 Agent 框架"的地方——它把<em>性能与质量的可度量性</em>做进了主链路，而不是留给第三方。</p>
+
+    <h2>整体架构：三层与一个装配器</h2>
+
+    <p>把文档里散落的组件画成一张图，结构其实很规整：最上面是你的应用，中间是 NAT 的装配层（配置驱动、按名解析），下面是各类资源与运行时。</p>
+
+    <div class="diagram">
+      <div class="layer">
+        <div class="lbox dark"><b>应用层</b><s>CLI · FastAPI 服务 · NeMo Agent Toolkit UI · MCP 服务器 · A2A 服务器 · Python API</s></div>
+        <div class="larrow">▼ 同一份 workflow 配置，六种运行形态</div>
+        <div class="lbox hl"><b>装配层：Workflow Builder + YAML 配置</b><s>按依赖顺序构建组件实例；ComponentRef 按名字解析（FunctionRef / LLMRef / EmbedderRef / RetrieverRef / MemoryRef）</s></div>
+        <div class="larrow">▼</div>
+        <div class="lrow">
+          <div class="lbox acc"><b>Workflow（通常是 Agent）</b><s>react / reasoning / rewoo / router / tool_calling / sequential / parallel / responses_api / auto_memory</s></div>
+          <div class="lbox"><b>Function / Function Group</b><s>工具、子 Agent、业务函数；MCP client、A2A client 也是函数组</s></div>
+        </div>
+        <div class="lrow">
+          <div class="lbox"><b>模型层</b><s>LLM Provider · Embedder · Retriever</s></div>
+          <div class="lbox"><b>状态层</b><s>Memory（Mem0/Zep/Redis）· Object Store（S3）</s></div>
+          <div class="lbox"><b>横切层</b><s>Middleware · Telemetry · Auth · Eval / Profiler</s></div>
+        </div>
+        <div class="larrow">▼</div>
+        <div class="lbox"><b>框架适配层</b><s>LangChain / LangGraph · LlamaIndex · CrewAI · Semantic Kernel · Google ADK · Agno · AutoGen · Strands</s></div>
+      </div>
+      <p class="cap">NAT 的分层：配置驱动的装配层是核心，上下都是可替换的</p>
+    </div>
+
+    <p>值得注意的设计是<strong>倒置的依赖方向</strong>：不是你在代码里 <code>import</code> 各个组件再组装，而是 YAML 里声明"我要什么"，Builder 按依赖树顺序实例化。这也是为什么几乎所有能力都能靠<em>改配置</em>替换——包括换模型、换记忆后端、换观测平台、换 Agent 范式。</p>
+
+    <h2>四个核心抽象</h2>
+
+    <h3>1. Workflow：被配置选中的那个入口</h3>
+    <p>工作流是"用哪些函数和模型完成一类任务"的定义。它在配置里就是 <code>workflow:</code> 这一节，写着 <code>_type</code> 和参数。关键点：<strong>workflow 可以不是 Agent</strong>——任何已注册函数都能当 workflow 当入口，这让"先写个函数，之后再包成 Agent"成为可能。</p>
+
+    <h3>2. Function：一切皆函数</h3>
+    <p>NAT 里工具是函数，Agent 也是函数。把 Agent 也做成函数，直接后果是 <strong>Agent 可以当另一个 Agent 的工具</strong>，多智能体编排不需要额外机制——官方 <code>mixture_of_agents</code> 示例就是这么搭的。</p>
+
+    <h3>3. Component：按名字装配的组件</h3>
+    <p>LLM、Embedder、Retriever、Memory、Object Store、Middleware、Telemetry Exporter 都是组件，统一定义在配置的对应段落里，被函数按名字引用。这套机制让"配置即依赖注入图"。</p>
+
+    <h3>4. Config Object：一切参数的类型契约</h3>
+    <p>每个组件对应一个继承 <code>FunctionBaseConfig</code> / <code>pydantic.BaseModel</code> 的配置类。没有默认值的字段就是必填项，写错类型在构建期就报错，而不是等到运行时 LLM 调用失败。这是它能"配置驱动"却不失控的前提。</p>
+
+    <h2>它不是什么</h2>
+
+    <div class="grid c2">
+      <div class="card">
+        <div class="num">不是</div>
+        <h4>不是一个新的 Agent 框架</h4>
+        <p>它明确鼓励你把 LangGraph / CrewAI 的代码原样搬进来——有 <code>langgraph_wrapper</code> 专门做这件事。它不试图替代那些框架的图编排能力。</p>
+      </div>
+      <div class="card">
+        <div class="num">不是</div>
+        <h4>不是模型服务或推理引擎</h4>
+        <p>它不自带推理栈，NIM 只是它众多 Provider 中的一个；本地跑要靠 vLLM / TGI / Dynamo 之类的外部服务。</p>
+      </div>
+      <div class="card">
+        <div class="num">不是</div>
+        <h4>不是开箱即用的部署套件</h4>
+        <p>它提供 <code>nat serve</code> 和 Docker 支持，但没有 Kubernetes Operator、没有网关、没有沙箱——这些正是 <a href="13-strategy.html">Intel EAT</a> 的地盘。</p>
+      </div>
+      <div class="card">
+        <div class="num">不是</div>
+        <h4>不是稳定的长期基础设施</h4>
+        <p>2026 年 10 月已弃用，年底 EOL。技术上值得学，生产上新起项目要慎重。</p>
+      </div>
+    </div>
+
+    <h2>一个最小的完整例子</h2>
+
+    <p>把上面的抽象压到一个文件里，长这样（官方 hello world）：</p>
+
+<pre data-lang="yaml">functions:
+  wikipedia_search:          # ① 一个工具
+    _type: wiki_search
+    max_results: 2
+
+llms:
+  nim_llm:                   # ② 一个模型
+    _type: nim
+    model_name: nvidia/nemotron-3-super-120b-a12b
+    temperature: 0.0
+
+workflow:
+  _type: react_agent         # ③ 编排范式
+  tool_names: [wikipedia_search]
+  llm_name: nim_llm
+  verbose: true
+  parse_agent_response_max_retries: 3</pre>
+
+<pre data-lang="bash">nat run --config_file workflow.yml --input "List five subspecies of Aardvarks"</pre>
+
+    <p>三段配置，没有一行胶水代码：工具注册、模型适配、ReAct 循环、参数解析重试、日志，全部由框架根据 <code>_type</code> 推断出来。<strong>这就是它全部价值主张的浓缩版</strong>——把"接线"变成"声明"。</p>
+
+    <h2>生命周期：必须知道的一条硬信息</h2>
+
+    <div class="callout danger">
+      <b>Deprecation</b>
+      <p>官方在 v1.9 文档首页挂了横幅：<strong>NVIDIA NeMo Agent Toolkit 自 2026 年 10 月起弃用，2026 年底 EOL</strong>。建议在 EOL 前完成迁移，并把能力拆到三个后继项目：
+      NeMo Relay（可观测、中间件、治理）、NeMo Helix（统一 CLI：评测、优化、加固）、NeMo Fabric（统一的 Agent harness / 自定义 Agent 执行接口）。</p>
+    </div>
+
+    <p>这不是一条可以忽略的脚注：它意味着<strong>本文档的价值在于理解设计模式，而不是抄一套长期技术栈</strong>。有意思的是，它的分层方式（配置装配 + 函数抽象 + 可观测事件流）基本被三个后继项目按职责切分了——Relay 拿走了横切层，Helix 拿走了评测与优化，Fabric 拿走了执行。第 13 篇会详细拆这个映射。</p>
+
+    <h2>本篇要点</h2>
+    <ul>
+      <li>NAT 的定位是<strong>框架之上的统一装配层</strong>：配置驱动、按名解析依赖、六种运行形态共用一份 YAML。</li>
+      <li>核心抽象只有四个：Workflow、Function、Component、Config Object；Agent 是函数的特例。</li>
+      <li>真正的差异点是<strong>把评测、剖析、容量测算做进主链路</strong>，而不只是又一套编排 DSL。</li>
+      <li>项目已弃用，学设计可以，做长期底座不行——见 <a href="13-strategy.html">13 篇</a>。</li>
+    </ul>
+
+  </article>
+
+  <nav class="pager" id="pager"></nav>
+  <div class="foot"><span>模块 01 · 项目定位与架构总览</span><span>依据官方文档 v1.9</span></div>
+</div>
+</main>
+
+<script src="assets/nav.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

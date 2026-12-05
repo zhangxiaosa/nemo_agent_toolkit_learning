@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>04 · 函数与函数组 · NeMo Agent Toolkit</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="04">
+<div class="progress"><i></i></div>
+<button class="menu-btn" aria-label="目录"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#12171c" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="scrim"></div>
+
+<main>
+<div class="wrap">
+  <header class="page-head">
+    <div class="crumb">模块 <b>04</b> / 构建工作流</div>
+    <h1>函数与函数组</h1>
+    <p class="lede">整个库只有一个原子：<b>函数</b>。工具是函数，Agent 是函数，MCP 客户端是函数组。理解了这个原子的类型契约和生命周期，剩下的都是它的组合方式。</p>
+    <div class="tags"><span class="tag">Function</span><span class="tag">Function Group</span><span class="tag">Pydantic</span></div>
+  </header>
+
+  <article class="prose">
+
+    <h2>函数被加了什么</h2>
+
+    <p>裸 Python 函数不能直接给 LLM 用。NAT 在 callable 外面包了四层东西：</p>
+
+    <div class="grid c2">
+      <div class="card"><div class="num">01</div><h4>类型校验与转换</h4><p>用 Python 类型注解定义输入输出，运行时校验并做类型转换，不合规的调用直接失败而不是传进去炸模型。</p></div>
+      <div class="card"><div class="num">02</div><h4>Pydantic Schema</h4><p>每个函数都有输入 schema，以及<b>可选</b>的单发输出 schema 与流式输出 schema。schema 同时充当工具描述给模型看。</p></div>
+      <div class="card"><div class="num">03</div><h4>双输出模式</h4><p>单发（一次返回）与流式（多次产出）二选一或都支持，用 <code>ainvoke()</code> 与 <code>astream()</code> 分别调用。</p></div>
+      <div class="card"><div class="num">04</div><h4>全异步</h4><p>所有操作都是 async。LLM 应用是 IO 密集的，协程让大量并行的工具调用不至于互相阻塞。</p></div>
+    </div>
+
+    <p>第四点还有个副作用值得说：异步让框架可以用 <code>ContextVar</code> 在<b>并发</b>调用之间维持各自的上下文。多用户、多会话同时跑时，这比全局状态安全得多。</p>
+
+    <h2>Agent 也是函数，所以能互相调用</h2>
+
+    <p>这是整个设计里最"划算"的一个决定。因为 Agent 也是函数，一个 Agent 可以直接出现在另一个 Agent 的 <code>tool_names</code> 里：</p>
+
+<pre data-lang="yaml">function_groups:
+  calculator:
+    _type: calculator
+
+functions:
+  math_agent:
+    _type: react_agent
+    tool_names: [calculator]
+    description: 'Useful for performing simple mathematical calculations.'   # ← 当工具时给上层 Agent 看的说明
+
+workflow:
+  _type: react_agent
+  tool_names: [math_agent, wikipedia_search]      # 外层 Agent 把内层 Agent 当工具
+  llm_name: nim_llm</pre>
+
+    <p>多智能体不需要额外的编排原语，层级就是函数嵌套。<code>description</code> 在这里从"工具说明"变成"子 Agent 的能力声明"，写得含糊就会出现上层把任务派给错误子 Agent 的经典问题。</p>
+
+    <div class="callout">
+      <b>两个实用命令</b>
+      <p><code>nat info components -t function</code> 列出当前环境所有可用函数类型；<code>-t function_group</code> 列出所有函数组类型。装完插件先跑这个，比翻文档快。</p>
+    </div>
+
+    <h2>写一个自己的函数</h2>
+
+    <p>标准形态是"配置类 + 注册装饰器 + 异步生成器"三段：</p>
+
+<pre data-lang="python">from pydantic import Field
+from nat.builder.builder import Builder
+from nat.builder.function_info import FunctionInfo
+from nat.cli.register_workflow import register_function
+from nat.data_models.function import FunctionBaseConfig
+
+
+class SaveFileConfig(FunctionBaseConfig, name="save_file"):
+    """配置即契约：没有默认值的字段就是必填项。"""
+    endpoint: str = Field(description="S3 endpoint URL")
+    bucket: str = Field(description="S3 bucket name")
+
+
+@register_function(config_type=SaveFileConfig)
+async def build_save_file(config: SaveFileConfig, _builder: Builder):
+    # 这里做一次性初始化：建连接、开客户端、加载模型
+    client = make_client(config.endpoint)
+
+    async def save_fn(filename: str, content: bytes) -> str:
+        """函数签名（含类型注解）会自动变成工具的输入 schema。"""
+        client.put(config.bucket, filename, content)
+        return f"Saved {filename}"
+
+    # yield 出去的是可被调用的函数对象
+    yield FunctionInfo.from_fn(save_fn, description="Save a file to object storage")</pre>
+
+    <p>三个关键点：</p>
+
+    <ul>
+      <li><code>name="save_file"</code> 就是 YAML 里 <code>_type: save_file</code> 的那个字符串——<strong>注册名和配置名必须一致</strong>，否则配置加载时找不到类型。</li>
+      <li>生成器前面的代码是<strong>构建期</strong>执行的（连接只建一次），<code>yield</code> 之后的清理逻辑可以放在 <code>finally</code> 里。</li>
+      <li>输入 schema 从函数签名自动推导；要更严格的校验就显式传 Pydantic model。</li>
+    </ul>
+
+    <h2>函数组：解决"三个函数连同一个库"</h2>
+
+    <p>先看没有函数组时的痛苦。三个 S3 操作，每个都要重复声明 endpoint / key / secret / bucket，每个都自己 <code>boto3.client(...)</code> 建一遍连接：</p>
+
+<pre data-lang="python">class SaveFileConfig(FunctionBaseConfig, name="save_file"):
+    endpoint: str; access_key: str; secret_key: str; bucket: str
+# load_file、delete_file 的配置类完全一样，只是 name 不同
+# 每个 builder 里都重复：s3_client = boto3.client(...)</pre>
+
+    <p>函数组把这三件事一起收掉：<strong>一份配置、一个上下文、一个连接</strong>，导出的是一组带命名空间的函数。</p>
+
+<pre data-lang="python">class FileGroupConfig(FunctionGroupBaseConfig, name="file_group"):
+    endpoint: str = Field(...)
+    bucket: str = Field(...)
+
+
+@register_function_group(config_type=FileGroupConfig)
+async def build_file_group(config: FileGroupConfig, _builder: Builder):
+    client = boto3.client('s3', endpoint_url=config.endpoint)   # ← 只建一次
+
+    async def save(filename: str, content: bytes) -> str: ...
+    async def load(filename: str) -> bytes: ...
+    async def delete(filename: str) -> str: ...
+
+    group = FunctionGroup(config=FileGroupConfig)
+    group.add_function("save", save, description="Save a file")
+    group.add_function("load", load, description="Load a file")
+    group.add_function("delete", delete, description="Delete a file")
+    yield group</pre>
+
+<pre data-lang="yaml">function_groups:
+  files:
+    _type: file_group
+    endpoint: http://minio:9000
+    bucket: agent-artifacts
+    include: [save, load]      # 只暴露这两个
+
+workflow:
+  _type: react_agent
+  tool_names: [files]          # 引用整个组
+  llm_name: nim_llm</pre>
+
+    <h2>命名空间与访问级别</h2>
+
+    <p>函数组内的函数在全局注册表里叫 <code>组名__函数名</code>（双下划线），例如 <code>math__add</code>。这让"三个不同组都有 <code>search</code>"成为可能，也让精确引用单个函数成为可能。</p>
+
+    <blockquote style="margin:16px 0;padding:10px 16px;border-left:3px solid var(--line);color:#5a656f;font-size:13.8px">
+      文档正文里也出现过 <code>组名.函数名</code> 的写法，但所有可运行的示例配置用的都是双下划线形式。以示例为准。
+    </blockquote>
+
+    <p><code>include</code> / <code>exclude</code> 不是简单的开关，它决定了三个层次的可见性：</p>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>配置</th><th>程序内可访问</th><th>全局注册表（可按名取）</th><th>Agent 工具</th></tr></thead>
+        <tbody>
+          <tr><td>不写 include / exclude</td><td>✓ 通过组对象</td><td>✗</td><td>✓ 全部函数</td></tr>
+          <tr><td><code>include: [add]</code></td><td>✓ 全部函数</td><td>✓ 仅 add</td><td>✓ 仅 add</td></tr>
+          <tr><td><code>exclude: [divide]</code></td><td>✓ 全部函数</td><td>✗</td><td>✓ 除 divide 外</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>三行表格里最有价值的是第三行：<strong><code>exclude</code> 是"对模型隐藏，但代码仍可用"</strong>。危险操作（删库、转账、执行任意代码）用这个方式保留给代码路径，不给 LLM 自己决定的机会——这比在 prompt 里写"不要调用"可靠得多。</p>
+
+    <p>两个列表互斥，同时写会报错。</p>
+
+    <h2>什么时候该切函数组</h2>
+
+    <div class="grid c2">
+      <div class="card"><h4>该切</h4><p>多个函数共用连接（数据库、API client、缓存）；共用凭证与 endpoint；需要命名空间隔离；需要共享运行时状态（会话、计数器）。</p></div>
+      <div class="card"><h4>不必切</h4><p>只有一个函数；函数之间毫无共享；只是想把配置写短一点——那用 <code>base</code> 继承更直接。</p></div>
+    </div>
+
+    <p>顺带一提，<strong>MCP client 和 A2A client 本身就是函数组</strong>。所以第 07 篇讲的"接入远端能力"，在这个抽象层面就是"声明一个会动态发现工具的函数组"——同一套机制，不是新东西。</p>
+
+    <h2>本篇要点</h2>
+    <ul>
+      <li>函数是唯一原子：类型安全、异步、单发/流式双模式、带 schema。</li>
+      <li>Agent 也是函数，所以能做工具嵌套，多智能体靠组合而非新原语。</li>
+      <li>自定义函数 = 配置类 + <code>@register_function</code> + 异步生成器，注册名必须与 <code>_type</code> 一致。</li>
+      <li>函数组用一份配置换一组命名空间函数；<code>exclude</code> 是"对模型隐藏但保留代码通路"的治理手段。</li>
+    </ul>
+
+  </article>
+
+  <nav class="pager" id="pager"></nav>
+  <div class="foot"><span>模块 04 · 函数与函数组</span><span>依据官方文档 v1.9</span></div>
+</div>
+</main>
+
+<script src="assets/nav.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>05 · 模型与数据层 · NeMo Agent Toolkit</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="05">
+<div class="progress"><i></i></div>
+<button class="menu-btn" aria-label="目录"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#12171c" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="scrim"></div>
+
+<main>
+<div class="wrap">
+  <header class="page-head">
+    <div class="crumb">模块 <b>05</b> / 构建工作流</div>
+    <h1>模型与数据层</h1>
+    <p class="lede">工作流之外，NAT 还管五件事：用什么模型、用什么向量化、从哪检索、记忆放哪、文件存哪。这五类都遵循同一个模式——<b>Provider 声明 + 名字引用</b>，换来的是"换供应商不改代码"。</p>
+    <div class="tags"><span class="tag">LLM Provider</span><span class="tag">Embedder</span><span class="tag">Retriever</span><span class="tag">Memory</span><span class="tag">Object Store</span></div>
+  </header>
+
+  <article class="prose">
+
+    <h2>LLM：八类 Provider，一个字段切换</h2>
+
+    <p><code>llms</code> 段里每个实例的 <code>_type</code> 决定走哪家 API，<code>model_name</code> 永远是模型标识：</p>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th><code>_type</code></th><th>接入对象</th><th>必需环境变量</th><th>备注</th></tr></thead>
+        <tbody>
+          <tr><td><code>nim</code></td><td>NVIDIA NIM（含 build.nvidia.com 托管与本地容器）</td><td><code>NVIDIA_API_KEY</code></td><td>官方主推路径</td></tr>
+          <tr><td><code>openai</code></td><td>OpenAI API 及任何 OpenAI 兼容端点</td><td><code>OPENAI_API_KEY</code></td><td>靠 <code>base_url</code> 指向自建服务</td></tr>
+          <tr><td><code>aws_bedrock</code></td><td>AWS Bedrock</td><td>AWS 凭证链</td><td><code>context_size</code> 仅 LlamaIndex 需要</td></tr>
+          <tr><td><code>azure_openai</code></td><td>Azure OpenAI</td><td><code>AZURE_OPENAI_API_KEY</code> <code>AZURE_OPENAI_ENDPOINT</code></td><td>用 <code>azure_deployment</code> 而非 model_name</td></tr>
+          <tr><td><code>oci</code></td><td>OCI Generative AI</td><td>OCI 配置文件</td><td>支持 API_KEY / SECURITY_TOKEN / INSTANCE_PRINCIPAL 等</td></tr>
+          <tr><td><code>litellm</code></td><td>LiteLLM 覆盖的上百种模型</td><td>随上游</td><td>用于触达前面没列到的供应商</td></tr>
+          <tr><td><code>huggingface</code></td><td>本地 transformers 推理</td><td>—</td><td>需另装 <code>transformers[torch,accelerate]</code></td></tr>
+          <tr><td><code>huggingface_inference</code></td><td>HF Serverless / Inference Endpoint / 自建 TGI</td><td><code>HF_TOKEN</code></td><td>有 <code>endpoint_url</code> 就能指自建</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>另有一个实验性的 <code>dynamo</code>，面向 NVIDIA Dynamo 推理引擎，实现上镜像 OpenAI Provider，额外带 prefix 提示做 KV cache 复用优化。它不是稳定路径，版本要求也写得很紧（&gt;= 1.1.0）。</p>
+
+<pre data-lang="yaml">llms:
+  nim_llm:
+    _type: nim
+    model_name: nvidia/nemotron-3-super-120b-a12b
+  openai_llm:
+    _type: openai
+    model_name: gpt-4o-mini
+  azure_llm:
+    _type: azure_openai
+    azure_deployment: gpt-4o-mini
+  bedrock_llm:
+    _type: aws_bedrock
+    model_name: meta/llama-3.1-70b-instruct
+    region_name: us-east-1</pre>
+
+    <h3>两个容易踩的坑</h3>
+
+    <div class="grid c2">
+      <div class="card">
+        <h4>gated fields：不是所有模型都收 temperature</h4>
+        <p><code>temperature</code> 与 <code>top_p</code> 是"模型门控"字段。某些模型不支持，<strong>一旦显式设置就会校验失败</strong>——不是被忽略，是直接报错。遇到诡异报错先删这两行。</p>
+      </div>
+      <div class="card">
+        <h4>api_type：要 Responses API 得显式开</h4>
+        <p>默认 <code>chat_completions</code>。要拿 Responses API 的内置工具与 MCP 能力，得写 <code>api_type: responses</code>，并配合 <code>responses_api_agent</code>（见第 06 篇）。</p>
+      </div>
+    </div>
+
+    <h3>本地部署：两条常见路</h3>
+
+    <p>官方给了 NIM 与 vLLM 两套走法，逻辑都是"起一个 OpenAI 兼容端点，然后让 <code>base_url</code> 指过去"：</p>
+
+<pre data-lang="yaml">llms:
+  local_llm:
+    _type: openai            # 本地 vLLM / TGI / NIM 都按 OpenAI 兼容协议接
+    model_name: my-local-model
+    base_url: http://localhost:8000/v1
+    api_key: not-needed</pre>
+
+    <p>NIM 路线需要 GPU + NVIDIA Container Toolkit，从 <code>nvcr.io</code> 拉镜像；vLLM 路线更通用。无论哪条，<strong>embedder 也要单独起一个</strong>，别指望同一个端点既做生成又做向量化。</p>
+
+    <h2>Embedder：与 LLM 同构但独立</h2>
+
+    <p>四个 Provider：<code>nim</code> / <code>openai</code> / <code>azure_openai</code> / <code>huggingface</code>（本地 sentence-transformers 或远程 TEI）。</p>
+
+<pre data-lang="yaml">embedders:
+  nemotron-3-embed-1b:
+    _type: nim
+    model_name: nvidia/nemotron-3-embed-1b</pre>
+
+    <p>被 RAG 类函数用 <code>embedder_name</code> 引用。<strong>注意向量维度</strong>：换 embedder 等于换向量空间，索引必须重建——这是 RAG 工程里最经典的"换模型一夜返工"。</p>
+
+    <h2>Retriever：只读的标准检索接口</h2>
+
+    <p>两个内置 Provider：<code>nemo_retriever</code>（NIM Retriever 服务）与 <code>milvus_retriever</code>。设计上有三个约束值得注意：</p>
+
+    <ul>
+      <li><strong>统一入参</strong>：<code>query</code> + <code>top_k</code>，跨实现一致</li>
+      <li><strong>统一出参</strong>：标准文档对象，并提供转 dict / 转 string 的转换函数，方便直接拼进 prompt</li>
+      <li><strong>只读</strong>：写入（建索引、灌数据）不在这里，属于 ETL 侧的职责</li>
+    </ul>
+
+<pre data-lang="yaml">retrievers:
+  nemo_retriever:
+    _type: nemo_retriever
+    uri: http://localhost:8000
+    collection_name: my_collection
+    top_k: 10
+  milvus_retriever:
+    _type: milvus_retriever
+    uri: http://localhost:19530
+    collection_name: my_other_collection
+    top_k: 10</pre>
+
+    <p>检索器通常不会直接给 Agent 用，而是被一个"检索工具"函数包一层——因为 Agent 需要的是带 <code>description</code> 的<b>函数</b>，不是 retriever 对象。</p>
+
+    <h2>Memory：长期记忆与身份绑定</h2>
+
+    <p>四个后端，全部以插件形式提供：</p>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>后端</th><th>插件包</th><th>状态</th></tr></thead>
+        <tbody>
+          <tr><td>Mem0</td><td><code>nvidia-nat-mem0ai</code></td><td>可用</td></tr>
+          <tr><td>Zep</td><td><code>nvidia-nat-zep-cloud</code></td><td>可用（云服务）</td></tr>
+          <tr><td>Redis</td><td><code>nemo-agent-toolkit-redis</code></td><td>可用（v1.9 起迁到 Redis 官方维护）</td></tr>
+          <tr><td>MemMachine</td><td><code>nvidia-nat-memmachine</code></td><td>实验性，不建议上生产</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>内置三个记忆工具：<code>add_memory</code> / <code>get_memory</code> / <code>delete_memory</code>。它们都<strong>绑定身份</strong>——可以在工具配置里写死一个 <code>user_id</code> 表示服务账户，否则走用户身份解析（第 07 篇提到的 per-user 机制）。</p>
+
+<pre data-lang="yaml">functions:
+  get_memory:
+    _type: get_memory
+    memory: user_memory
+    user_id: service_user      # 固定身份；不写则按请求用户解析</pre>
+
+    <p>v1.9 有一条正文不显眼但很重要的变更：<strong><code>user_id</code> 参数不再暴露给 LLM</strong>。也就是说模型无法通过构造参数去读别人的记忆——这是把"隔离"从 prompt 层挪到了框架层。</p>
+
+    <h2>Object Store：二进制数据的标准接口</h2>
+
+    <p>三个实现：内存（开发测试）、S3（含 MinIO 等兼容存储）、MySQL。统一成键值接口，值带元数据：</p>
+
+<pre data-lang="python">class ObjectStoreItem:
+    data: bytes                      # 二进制内容
+    content_type: str | None         # MIME 类型
+    metadata: dict[str, str] | None  # 自定义键值</pre>
+
+<pre data-lang="yaml">object_stores:
+  artifacts:
+    _type: s3
+    endpoint_url: http://minio:9000
+    bucket_name: agent-artifacts</pre>
+
+    <p>它还能和 NeMo Agent 的文件服务对接，把对象直接暴露成 HTTP 可访问的 URL——这在"Agent 生成一份报告给用户下载"的场景里省掉了自己写一层文件网关。</p>
+
+    <h2>这五类为什么放在一起讲</h2>
+
+    <div class="diagram">
+      <div class="flow">
+        <span class="node k">Function</span><span class="ar">→ 引用</span>
+        <span class="node">LLMRef</span><span class="node">EmbedderRef</span><span class="node">RetrieverRef</span><span class="node">MemoryRef</span>
+      </div>
+      <div class="larrow" style="margin:10px 0">→ 全部解析到同名实例</div>
+      <div class="flow">
+        <span class="node">llms:</span><span class="node">embedders:</span><span class="node">retrievers:</span><span class="node">memory:</span><span class="node">object_stores:</span>
+      </div>
+      <p class="cap">五张注册表，一套引用机制；换实现只动右边</p>
+    </div>
+
+    <p>它们的共同点是<strong>被函数引用、不被工作流直接引用</strong>。工作流只认工具名，工具的依赖在它自己的配置里声明。所以"换掉向量库"这种重构，影响面被限制在一个函数的配置内，不会扩散到 <code>workflow</code> 段。</p>
+
+    <h2>本篇要点</h2>
+    <ul>
+      <li>LLM 八类 Provider，<code>_type</code> + <code>model_name</code> 两个字段就能换供应商；注意 temperature 是模型门控字段。</li>
+      <li>Embedder / Retriever / Memory / Object Store 都是"注册表 + 名字引用"，与 LLM 同构。</li>
+      <li>Retriever 只读，写入属于 ETL；检索器要给 Agent 用必须包成函数。</li>
+      <li>Memory 工具强绑定 <code>user_id</code>，且 v1.9 起不向 LLM 暴露该参数——隔离做在框架层。</li>
+    </ul>
+
+  </article>
+
+  <nav class="pager" id="pager"></nav>
+  <div class="foot"><span>模块 05 · 模型与数据层</span><span>依据官方文档 v1.9</span></div>
+</div>
+</main>
+
+<script src="assets/nav.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>06 · Agent 与执行器 · NeMo Agent Toolkit</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="06">
+<div class="progress"><i></i></div>
+<button class="menu-btn" aria-label="目录"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#12171c" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="scrim"></div>
+
+<main>
+<div class="wrap">
+  <header class="page-head">
+    <div class="crumb">模块 <b>06</b> / 构建工作流</div>
+    <h1>Agent 与执行器</h1>
+    <p class="lede">九种编排范式，本质是在三个维度上做取舍：<b>何时决策、决策几次、谁来决策</b>。这一篇把每种范式的运行结构、参数、代价摊开，最后给一张选择表。</p>
+    <div class="tags"><span class="tag">ReAct</span><span class="tag">ReWOO</span><span class="tag">Router</span><span class="tag">Sequential / Parallel</span></div>
+  </header>
+
+  <article class="prose">
+
+    <h2>先分清两族</h2>
+
+    <p>官方把它们分成两类，这个分法很关键：</p>
+
+    <div class="grid c2">
+      <div class="card">
+        <div class="num">A 族</div>
+        <h4>Agent：由 LLM 决定下一步</h4>
+        <p>ReAct、Reasoning、ReWOO、Router、Tool Calling、Responses API、Auto Memory。<strong>不确定性来自模型</strong>——同一输入可能走不同路径。</p>
+      </div>
+      <div class="card">
+        <div class="num">B 族</div>
+        <h4>Executor：由配置决定下一步</h4>
+        <p>Sequential、Parallel。<strong>完全确定性</strong>，不需要 LLM 参与调度，用于把函数串成流水线或扇出并行。</p>
+      </div>
+    </div>
+
+    <p>官方文档在"何时用哪个"里只列了 A 族的六个（并把 Auto Memory 也算进去），另给一张 Router vs Sequential 的对比表。我按同样的界整理，但补上 Parallel。</p>
+
+    <h2>逐个数</h2>
+
+    <h3>1. ReAct：边想边做</h3>
+
+    <p>在每次工具调用<strong>之间</strong>做推理：想一步、调一个工具、看结果、再想。最通用，也最贵——每轮都是一次完整 LLM 调用。</p>
+
+<pre data-lang="yaml">workflow:
+  _type: react_agent
+  tool_names: [wikipedia_search, current_datetime, code_generation, math_agent]
+  llm_name: nim_llm
+  verbose: true
+  parse_agent_response_max_retries: 2</pre>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>参数</th><th>默认</th><th>作用</th></tr></thead>
+        <tbody>
+          <tr><td><code>max_tool_calls</code></td><td>15</td><td>上限，防止无限调工具</td></tr>
+          <tr><td><code>parse_agent_response_max_retries</code></td><td>1</td><td>输出解析失败时的重试次数，防幻觉死循环</td></tr>
+          <tr><td><code>tool_call_max_retries</code></td><td>1</td><td>工具调用报错的重试次数</td></tr>
+          <tr><td><code>retry_agent_response_parsing_errors</code></td><td>true</td><td>false 则解析失败直接抛异常</td></tr>
+          <tr><td><code>pass_tool_call_errors_to_agent</code></td><td>true</td><td>把错误文本回喂给模型，让它自己改参数</td></tr>
+          <tr><td><code>raise_on_parsing_failure</code></td><td>true</td><td>重试耗尽后抛 <code>ReActAgentParsingFailedError</code>；false 则把错误当答案返回</td></tr>
+          <tr><td><code>normalize_tool_input_quotes</code></td><td>true</td><td>JSON 解析失败时把单引号换双引号重试。<strong>输入含 SQL 时要关掉</strong></td></tr>
+          <tr><td><code>system_prompt</code></td><td>内置</td><td>自定义时必须保留 <code>{tools}</code> 变量与 ReAct 输出格式约束</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>这组参数是 NAT 里最"工程"的部分：它把生产环境踩过的坑（解析失败、工具报错、死循环、引号问题）都做成了开关。尤其 <code>normalize_tool_input_quotes</code>，改 SQL 或代码片段时是必关项——单引号被替换会直接破坏语句。</p>
+
+    <h3>2. Reasoning：先规划，再执行</h3>
+
+    <p>把推理提到最前面：先让模型产出一份完整执行计划，再把计划交给一个"执行体"（通常是 ReAct）去落地。</p>
+
+<pre data-lang="yaml">workflow:
+  _type: reasoning_agent
+  llm_name: nemotron_model          # 必须支持  thinking 标签
+  augmented_fn: react_agent         # 计划交给谁执行
+  verbose: true</pre>
+
+    <div class="diagram">
+      <div class="flow">
+        <span class="node k">用户输入</span><span class="ar">→</span>
+        <span class="node">推理模型生成计划<br><s>reasoning_prompt_template</s></span><span class="ar">→</span>
+        <span class="node">augmented_fn 执行<br><s>计划作为上下文传入</s></span><span class="ar">→</span>
+        <span class="node">按计划作答<br><s>instruction_prompt_template</s></span>
+      </div>
+      <p class="cap">三步：规划 → 执行 → 收口；中间不回看计划</p>
+    </div>
+
+    <p><strong>硬性要求</strong>：模型必须输出思考标签（DeepSeek R1 那类）。<strong>硬性限制</strong>：计划在执行中<em>不会</em>被修订——如果某个检索工具返回空结果，ReAct 会换策略，Reasoning 不会。所以它适合"任务结构清晰、工具可靠"的场景，不适合探索型任务。</p>
+
+    <h3>3. ReWOO：把推理和观察解耦</h3>
+
+    <p>三个阶段：planning（一次规划出全部工具调用链）、execution（按计划批量执行）、solution（汇总观察结果出答案）。相比 ReAct，<strong>不需要每步都把历史观察塞回模型</strong>，所以 token 消耗显著更低。</p>
+
+<pre data-lang="yaml">workflow:
+  _type: rewoo_agent
+  tool_names: [wikipedia_search, current_datetime, code_generation, math_agent]
+  llm_name: nim_llm
+  verbose: true
+  use_tool_schema: true</pre>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th></th><th>ReAct</th><th>ReWOO</th></tr></thead>
+        <tbody>
+          <tr><td>决策粒度</td><td>每步决策</td><td>一次规划全链</td></tr>
+          <tr><td>LLM 调用次数</td><td>与步数成正比</td><td>通常 2 次（规划 + 收口）</td></tr>
+          <tr><td>对工具结果的反应</td><td>实时调整</td><td>计划内执行，不中途改</td></tr>
+          <tr><td>适合</td><td>不确定、需要探索</td><td>步骤可预知、追求成本</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>4. Router：只挑一条路</h3>
+
+    <p>单轮路由 + 执行。用一次 LLM 调用判断该走哪个分支，然后只执行那个分支。</p>
+
+<pre data-lang="yaml">workflow:
+  _type: router_agent
+  branches: [fruit_advisor, city_advisor, literature_advisor]
+  llm_name: nim_llm
+  detailed_logs: true</pre>
+
+    <p>它是唯一"不需要多轮"的 Agent 范式：<strong>决策一次，执行一次</strong>。代价是没有纠错机会——路由错了就全错。所以分支的 <code>description</code> 要写得互斥且具体，这是 Router 成败的关键。</p>
+
+    <h3>5. Tool Calling：靠结构化函数定义直连</h3>
+
+    <p>不写 ReAct 的文本格式，直接用模型原生的 function calling / tool use 协议。要求模型支持工具调用。</p>
+
+<pre data-lang="yaml">workflow:
+  _type: tool_calling_agent
+  tool_names: [wikipedia_search, current_datetime, code_generation]
+  llm_name: nim_llm
+  verbose: true
+  handle_tool_errors: true      # 工具报错时回喂给模型而不是中断</pre>
+
+    <p>和 ReAct 的区别：<strong>解析可靠性由模型协议保证</strong>，不用赌文本格式。所以只要模型支持，生产上通常优先选它；ReAct 更像是"模型不支持 tool calling 时的兜底"。</p>
+
+    <h3>6. Sequential Executor：确定性流水线</h3>
+
+    <p>按 <code>tool_list</code> 顺序执行，前一个的输出是后一个的输入。<strong>不用 LLM 调度</strong>，因此完全可预测、可测试。</p>
+
+<pre data-lang="yaml">workflow:
+  _type: sequential_executor
+  tool_list: [text_processor, data_analyzer, report_generator]
+  raise_type_incompatibility: false   # 类型不兼容时是否直接报错
+  return_error_on_exception: false    # 异常是否作为结果返回</pre>
+
+    <p>两个布尔值决定了它对错误的容忍度：<code>raise_type_incompatibility</code> 控制"上游输出类型喂不进下游输入"这种结构性错误（严格模式适合 CI，宽松模式适合探索期）；<code>return_error_on_exception</code> 控制运行时异常是否透传。</p>
+
+    <h3>7. Parallel Executor：扇出再扇入</h3>
+
+    <p>同一份输入发给所有分支并发执行，结果作为<strong>追加的文本块</strong>汇总。适合"同一条内容要多个视角同时判断"：</p>
+
+<pre data-lang="yaml">functions:
+  topic_agent:  { _type: chat_completion, llm_name: nim_llm }
+  urgency_agent:{ _type: chat_completion, llm_name: nim_llm }
+  risk_agent:   { _type: chat_completion, llm_name: nim_llm }
+
+workflow:
+  _type: parallel_executor
+  tool_list: [topic_agent, urgency_agent, risk_agent]
+  detailed_logs: true</pre>
+
+    <p>注意它是<em>文本拼接</em>而非结构化合并——如果需要 JSON 聚合，还得在后面接一个汇总函数。</p>
+
+    <h3>8. Responses API Agent：把工具交给模型侧执行</h3>
+
+    <p>OpenAI Responses API 带来的变化是：部分工具（内置工具、远端 MCP 工具）由<strong>模型服务侧</strong>执行，而 NAT 自己的函数仍走本地图。</p>
+
+<pre data-lang="yaml">llms:
+  openai_llm:
+    _type: openai
+    model_name: gpt-5-mini-2025-08-07
+    api_type: responses        # ← 关键：默认是 chat_completions
+
+workflow:
+  _type: responses_api_agent
+  llm_name: openai_llm
+  tool_names: [current_datetime]</pre>
+
+    <p>它的价值不在"更快"，而在<strong>工具执行位置的划分</strong>：敏感工具留在本地受控，通用工具（网页搜索、代码解释器之类）交给模型方。代价是绑定供应商能力。</p>
+
+    <h3>9. Auto Memory Wrapper：给任意 Agent 加记忆</h3>
+
+    <p>不改变内层 Agent，只在外面包一层，自动做记忆的写入与召回——模型不需要显式调用记忆工具。</p>
+
+<pre data-lang="yaml">memory:
+  zep_memory:
+    _type: nat.plugins.zep_cloud/zep_memory
+
+functions:
+  my_react_agent:
+    _type: react_agent
+    llm_name: nim_llm
+    tool_names: [calculator]
+
+workflow:
+  _type: auto_memory_agent
+  inner_agent_name: my_react_agent
+  memory_name: zep_memory
+  llm_name: nim_llm</pre>
+
+    <p>要求记忆后端实现 <code>MemoryEditor</code> 接口（Zep / Mem0 / Redis / MemMachine 均提供）。它的隐含成本是<strong>每轮多一次记忆抽取调用</strong>，延迟与 token 都会上去，要按场景权衡。</p>
+
+    <h2>选择表</h2>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>范式</th><th>决策时机</th><th>LLM 要求</th><th>适合</th><th>主要代价</th></tr></thead>
+        <tbody>
+          <tr><td>Tool Calling</td><td>每步</td><td>支持 function calling</td><td>通用首选</td><td>依赖模型协议支持</td></tr>
+          <tr><td>ReAct</td><td>每步</td><td>任意</td><td>模型不支持工具协议时的兜底</td><td>文本解析脆弱，token 高</td></tr>
+          <tr><td>Reasoning</td><td>执行前一次性</td><td>支持 <code>&lt;think&gt;</code></td><td>结构清晰、计划可预判</td><td>不中途改计划</td></tr>
+          <tr><td>ReWOO</td><td>执行前一次性</td><td>任意</td><td>多步但可预知、成本敏感</td><td>工具异常时无退路</td></tr>
+          <tr><td>Router</td><td>单轮</td><td>任意</td><td>请求类型可分流的入口</td><td>路由错则全错</td></tr>
+          <tr><td>Sequential</td><td>不决策</td><td>不需要</td><td>固定 ETL、报告流水线</td><td>无法处理分支</td></tr>
+          <tr><td>Parallel</td><td>不决策</td><td>不需要</td><td>多视角并行判断</td><td>结果是文本拼接，非结构化</td></tr>
+          <tr><td>Responses API</td><td>模型侧</td><td>支持 Responses API</td><td>需要内置工具 / 远端 MCP 工具</td><td>供应商绑定</td></tr>
+          <tr><td>Auto Memory</td><td>包装层</td><td>内层 Agent 决定</td><td>跨会话个性化</td><td>额外记忆调用延迟</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>组合方式</h2>
+
+    <p>这些范式不是互斥的，实际系统里通常是嵌套：</p>
+
+    <div class="diagram">
+      <div class="layer">
+        <div class="lbox hl"><b>Router</b><s>按请求类型分流</s></div>
+        <div class="larrow">▼ 选中一个分支</div>
+        <div class="lrow">
+          <div class="lbox"><b>Sequential</b><s>检索 → 分析 → 生成报告（确定性）</s></div>
+          <div class="lbox"><b>ReAct / Tool Calling</b><s>开放式问题求解</s></div>
+        </div>
+        <div class="larrow">▼ 其中的某个工具</div>
+        <div class="lbox acc"><b>另一个 Agent</b><s>因为 Agent 是函数，可以直接当工具用</s></div>
+      </div>
+      <p class="cap">Router 分流 + Sequential 定流程 + Agent 处理不确定环节</p>
+    </div>
+
+    <p>这个组合方式的好处是<strong>把不确定性关在最小的盒子里</strong>：外层用确定性的 Router / Sequential 保证可预测，只在必须自由发挥的那一步放 Agent。</p>
+
+    <h2>本篇要点</h2>
+    <ul>
+      <li>九种范式分两族：LLM 决策（Agent）与配置决策（Executor）。</li>
+      <li>模型支持 tool calling 时优先 <code>tool_calling_agent</code>；ReAct 用于兜底，但要调好四个重试/解析参数。</li>
+      <li>Reasoning / ReWOO 都是一次规划，差别在"是否重放观察"与"是否可修计划"。</li>
+      <li>Router 只路由一次，成败几乎全在分支 <code>description</code> 的互斥性上。</li>
+      <li>生产推荐组合：确定性外壳 + 局部 Agent，而不是一个大 ReAct 跑到底。</li>
+    </ul>
+
+  </article>
+
+  <nav class="pager" id="pager"></nav>
+  <div class="foot"><span>模块 06 · Agent 与执行器</span><span>依据官方文档 v1.9</span></div>
+</div>
+</main>
+
+<script src="assets/nav.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

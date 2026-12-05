@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>02 · 安装、CLI 与快速上手 · NeMo Agent Toolkit</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="02">
+<div class="progress"><i></i></div>
+<button class="menu-btn" aria-label="目录"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#12171c" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="scrim"></div>
+
+<main>
+<div class="wrap">
+  <header class="page-head">
+    <div class="crumb">模块 <b>02</b> / 总览</div>
+    <h1>安装、CLI 与快速上手</h1>
+    <p class="lede">它的安装方式很能说明设计取向：<b>一个极薄的核心 + 二十多个按需插件包</b>。装错 extras 是最常见的踩坑点，所以这一篇先讲包结构，再讲命令族。</p>
+    <div class="tags"><span class="tag">pip / uv</span><span class="tag">extras</span><span class="tag">nat CLI</span></div>
+  </header>
+
+  <article class="prose">
+
+    <h2>安装：一条命令与它的真相</h2>
+
+<pre data-lang="bash"># 推荐
+uv pip install nvidia-nat
+# 或者
+pip install nvidia-nat</pre>
+
+    <p>这条命令装的是元包，核心能力（配置系统、基础函数、<code>nat run</code>、<code>nat serve</code>）都在里面，但<strong>大部分"有意思"的东西不在</strong>。默认安装不含 LangChain、不含 MCP、不含评测、不含优化器。官方为此提供了两种等价写法：</p>
+
+    <ul>
+      <li>用 extras：<code>nvidia-nat[langchain]</code></li>
+      <li>用分发名：<code>nvidia-nat-langchain</code></li>
+    </ul>
+
+    <p>两者装出来的东西一样，前者适合你已经有 <code>nvidia-nat</code> 想补插件，后者适合在 <code>requirements.txt</code> 里显式列依赖。</p>
+
+    <h3>按用途挑 extras</h3>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>目的</th><th>extras</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>跑 Agent（几乎必装）</td><td><code>langchain</code></td><td>LangChain + LangGraph 适配，ReAct / ReWOO / Router 等 Agent 都依赖它</td></tr>
+          <tr><td>接 MCP 工具 / 发布 MCP</td><td><code>mcp</code></td><td>MCP client 与 <code>nat mcp serve</code> 的 SDK 运行时</td></tr>
+          <tr><td>FastMCP 运行时</td><td><code>fastmcp</code></td><td>依赖 FastMCP3 beta，官方标注不建议上生产</td></tr>
+          <tr><td>Agent 间通信</td><td><code>a2a</code></td><td>A2A client / server</td></tr>
+          <tr><td>评测</td><td><code>eval</code></td><td>完整 <code>nat eval</code> 运行时；只写自定义评估器可装更轻的 <code>nvidia-nat-eval</code></td></tr>
+          <tr><td>剖析 / 容量测算</td><td><code>profiler</code></td><td>profiler 指标、瓶颈分析、GPU sizing 依赖它</td></tr>
+          <tr><td>参数与 Prompt 优化</td><td><code>config-optimizer</code></td><td><code>nat optimize</code> 的前提</td></tr>
+          <tr><td>可观测平台</td><td><code>opentelemetry</code> / <code>phoenix</code> / <code>weave</code></td><td>OTel（含 Arize AX exporter）、Phoenix、W&amp;B Weave</td></tr>
+          <tr><td>记忆后端</td><td><code>mem0ai</code> / <code>zep-cloud</code> / <code>redis</code></td><td>MemMachine 亦可用，但标注为实验性</td></tr>
+          <tr><td>对象存储</td><td><code>s3</code></td><td>Object Store 的 S3 实现</td></tr>
+          <tr><td>微调</td><td><code>openpipe-art</code></td><td>Agent RL Trainer；与 <code>adk</code>、<code>crewai</code> 冲突</td></tr>
+          <tr><td>安全</td><td><code>security</code> / <code>guardrails</code></td><td>红队 CLI 与评估器、NeMo Guardrails 策略中间件</td></tr>
+          <tr><td>其他框架</td><td><code>llama-index</code> <code>crewai</code> <code>adk</code> <code>agno</code> <code>semantic-kernel</code> <code>strands</code></td><td>各自对应框架的适配插件</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout warn">
+      <b>冲突提醒</b>
+      <p><code>openpipe-art</code> 与 <code>adk</code>、<code>crewai</code> 互斥——同时装会在依赖解析阶段失败。微调环境和多框架并存的环境要分开建。</p>
+    </div>
+
+    <p>官方还有一个"全家桶"写法 <code>nvidia-nat[most]</code>，包含除 openpipe-art 与 a365 之外的所有框架集成。工程上不建议：它会把十几个框架的依赖版本强行拉到一起。</p>
+
+    <h2>平台与前置条件</h2>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>系统</th><th>架构</th><th>Python</th><th>状态</th></tr></thead>
+        <tbody>
+          <tr><td>Linux</td><td>x86_64 / aarch64</td><td>3.11 / 3.12 / 3.13</td><td>✅ CI 覆盖</td></tr>
+          <tr><td>macOS</td><td>aarch64</td><td>同上</td><td>✅ 已验证</td></tr>
+          <tr><td>macOS</td><td>x86_64</td><td>同上</td><td>❓ 未测，理论上可用</td></tr>
+          <tr><td>Windows (WSL2)</td><td>x86_64</td><td>同上</td><td>✅ 已验证</td></tr>
+          <tr><td>Windows 原生</td><td>任意</td><td>—</td><td>❌ 不支持</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>注意两个容易被忽略的点：<strong>默认不需要 GPU</strong>（它是个 Python 库，推理在外面）；但从源码安装需要 <code>git-lfs</code>，且 <code>uv</code> 建议 0.5.4 以上。<em>aarch64 Linux 在 CI 里有覆盖</em>——这对鲲鹏这类 ARM 服务器生态是个正面信号。</p>
+
+    <h2>CLI：一个入口，六种形态</h2>
+
+    <p><code>nat</code> 命令是整个工具包的控制器。把文档里出现的子命令归拢成四类：</p>
+
+    <div class="diagram">
+      <div class="flow">
+        <span class="node k">配置 config.yml</span><span class="ar">→</span>
+        <span class="node">nat run<br><s>本地跑一次</s></span>
+        <span class="node">nat serve<br><s>HTTP + WebSocket</s></span>
+        <span class="node">nat eval<br><s>数据集回归</s></span>
+      </div>
+      <div class="larrow" style="margin:10px 0">同一份配置的四种对外形态</div>
+      <div class="flow">
+        <span class="node">nat mcp serve<br><s>MCP 服务器 :9901</s></span>
+        <span class="node">nat fastmcp server run<br><s>FastMCP :9902</s></span>
+        <span class="node">nat a2a serve<br><s>A2A Agent :10000</s></span>
+        <span class="node">nat optimize<br><s>参数搜索</s></span>
+      </div>
+    </div>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>命令</th><th>作用</th><th>关键参数</th></tr></thead>
+        <tbody>
+          <tr><td><code>nat run</code></td><td>单次执行工作流，打印结果</td><td><code>--config_file</code> <code>--input</code> / <code>--input_file</code></td></tr>
+          <tr><td><code>nat serve</code></td><td>起 FastAPI 服务，供 UI 或 HTTP 调用</td><td><code>--config_file</code>，默认 8000 端口</td></tr>
+          <tr><td><code>nat eval</code></td><td>跑数据集并计算指标</td><td><code>--config_file</code> <code>--reps</code> <code>--override</code> <code>--endpoint</code></td></tr>
+          <tr><td><code>nat optimize</code></td><td>参数 / Prompt 自动搜索</td><td><code>--config_file</code></td></tr>
+          <tr><td><code>nat mcp serve</code></td><td>把工作流工具发布为 MCP 工具</td><td><code>--transport</code> <code>--host</code> <code>--port</code> <code>--tool_names</code></td></tr>
+          <tr><td><code>nat fastmcp server run</code></td><td>用 FastMCP 运行时发布 MCP</td><td>同上，默认 9902</td></tr>
+          <tr><td><code>nat a2a serve</code></td><td>把工作流发布为 A2A Agent</td><td><code>--host</code> <code>--port</code> <code>--name</code> <code>--description</code></td></tr>
+          <tr><td><code>nat info components</code></td><td>列出已安装的组件类型</td><td><code>-t function</code> / <code>function_group</code></td></tr>
+          <tr><td><code>nat red-team</code></td><td>安全红队（需 security extra）</td><td>—</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p><code>nat info components -t function</code> 是探查环境最快的手段：装了什么插件、有什么工具类型，一条命令列全。文档里描述"完整函数列表"时就是让你跑这个。</p>
+
+    <h2>快速上手：三分钟跑通</h2>
+
+    <h3>第一步：装包与密钥</h3>
+
+<pre data-lang="bash">uv pip install "nvidia-nat[langchain]"
+export NVIDIA_API_KEY=<你的 build.nvidia.com 密钥></pre>
+
+    <h3>第二步：写 workflow.yml</h3>
+
+<pre data-lang="yaml">functions:
+  webpage_query:
+    _type: webpage_query
+    webpage_url: https://docs.smith.langchain.com
+    description: "Search for information about LangSmith. For any questions, you must use this tool!"
+    embedder_name: nemotron-3-embed-1b
+    chunk_size: 512
+  current_datetime:
+    _type: current_datetime
+
+llms:
+  nim_llm:
+    _type: nim
+    model_name: nvidia/nemotron-3-super-120b-a12b
+    temperature: 0.0
+
+embedders:
+  nemotron-3-embed-1b:
+    _type: nim
+    model_name: nvidia/nemotron-3-embed-1b
+
+workflow:
+  _type: react_agent
+  tool_names: [webpage_query, current_datetime]
+  llm_name: nim_llm
+  verbose: true
+  parse_agent_response_max_retries: 3</pre>
+
+    <h3>第三步：跑</h3>
+
+<pre data-lang="bash">nat run --config_file workflow.yml --input "What is LangSmith?"</pre>
+
+    <p>输出的形态是 <code>Workflow Result: ['...']</code>。如果卡住不动，八成是 <code>NVIDIA_API_KEY</code> 没生效——NIM Provider 会读这个环境变量，且 <code>api_key</code> 字段也可以显式覆盖。</p>
+
+    <div class="callout ok">
+      <b>上手建议</b>
+      <p>不要一上来就自己写工具。先跑 <code>examples/getting_started/simple_web_query</code>，确认模型通路；再换成官方 <code>simple_calculator</code>（纯本地、无外部依赖）验证 agent 循环；最后再接自己的函数。仓库里的 examples 是按能力分层组织的，顺着走能少踩很多坑。</p>
+    </div>
+
+    <h2>本篇要点</h2>
+    <ul>
+      <li>核心极薄，能力靠 extras / 独立分发名按需装；<strong>装错 extras 是最常见的"功能不存在"原因</strong>。</li>
+      <li>Linux（含 aarch64）与 macOS/arm 是 CI 覆盖的一等公民；Windows 必须走 WSL2。</li>
+      <li><code>nat</code> 一条命令族覆盖了本地执行、HTTP 服务、评测、三种协议服务器、参数优化。</li>
+    </ul>
+
+  </article>
+
+  <nav class="pager" id="pager"></nav>
+  <div class="foot"><span>模块 02 · 安装、CLI 与快速上手</span><span>依据官方文档 v1.9</span></div>
+</div>
+</main>
+
+<script src="assets/nav.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>
