@@ -30,6 +30,7 @@
 ├── 11-finetuning.html            # 微调与强化学习闭环
 ├── 12-extend.html                # 插件体系与自定义组件
 ├── 13-strategy.html              # 与 Intel EAT 的对比与选型
+├── 15-dynamic-workflow.html      # 专题：Agent 自动生成 DAG 并执行的可行性分析
 ├── examples/                     # 13 个最小 demo，一目录一个
 │   ├── index.html                #   demo 索引（也在侧栏第 14 项）
 │   ├── README.md                 #   清单、运行方式、三个必踩的坑
@@ -69,6 +70,7 @@ python3 -m http.server 8000
 - **上手搭一个工作流**：02 → 03 → 04/05 → 08
 - **做平台与治理**：07 → 09 → 10 → 12
 - **只想快速跑个 demo**：`examples/01-smoke` → `02-hello-react` → `03-calculator`
+- **想做「Agent 生成工作流」**：直接看 15，它前面 13 篇可以当背景
 
 ## 关于 examples/
 
@@ -89,6 +91,7 @@ nat run --config_file examples/02-hello-react/config.yml --input "What is LangSm
 - 技术事实来源于 `docs.nvidia.com/nemo/agent-toolkit/latest`（v1.9）与 `NVIDIA/NeMo-Agent-Toolkit` 仓库公开资料。
 - 代码片段取自官方示例配置，保留原始字段名与默认值。
 - 第 13 篇中与 Intel Enterprise Agent Toolkit 的对比、以及各项取舍判断，为分析观点，非任一厂商官方结论。
+- 第 15 篇是针对「运行时生成 DAG」这一场景的可行性分析，含三条实现路径与取舍，属工程判断而非官方能力描述。
 - `examples/` 下的 demo 是按官方文档结构整理的最小样例，**未经逐一实机验证**，用于理解机制与抄写骨架，不保证在任意版本上原样跑通。
 
 ---

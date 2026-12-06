@@ -45,7 +45,11 @@ const PAGES = [
     tags:["对比","选型"] },
   { id:"14", file:"examples/index.html", group:"扩展与决策",
     title:"示例与 Demo", short:"13 个可直接抄的配置骨骼",
-    tags:["Demo","配置"] }
+    tags:["Demo","配置"] },
+
+  { id:"15", file:"15-dynamic-workflow.html", group:"专题",
+    title:"动态工作流：能不能做、怎么做", short:"Agent 自动生成 DAG 并执行的可行路径",
+    tags:["DAG","Planner","调度","选型"] }
 ];
 
 const BASE = (typeof window !== "undefined" && window.NAT_BASE) || "";

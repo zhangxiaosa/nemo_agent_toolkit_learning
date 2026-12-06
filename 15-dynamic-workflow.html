@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>15 · 动态工作流：能不能做、怎么做 · NeMo Agent Toolkit</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="15">
+<div class="progress"><i></i></div>
+<button class="menu-btn" aria-label="目录"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#12171c" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<aside class="sidebar" id="sidebar"></aside>
+<div class="scrim"></div>
+
+<main>
+<div class="wrap">
+  <header class="page-head">
+    <div class="crumb">专题 <b>15</b> / 场景分析</div>
+    <h1>动态工作流：能不能做、怎么做</h1>
+    <p class="lede">你想要的是：一个 Agent 先规划，产出「节点 = Agent、节点之间有串行 / 并行 / 依赖」的图，然后直接执行这张图。这在前面的模块里没有对应原语。<b>结论是能做，但引擎得你自己带</b>——下面把这个判断拆开。</p>
+    <div class="tags"><span class="tag">Planner</span><span class="tag">DAG</span><span class="tag">Scheduler</span><span class="tag g">平台设计</span></div>
+  </header>
+
+  <article class="prose">
+
+    <div class="callout ok">
+      <b>一句话答案</b>
+      <p>NeMo Agent Toolkit <strong>能承载这件事，但不提供这件事</strong>。它的编排原语（sequential / parallel / router / rewoo）拓扑在编译期就固定了，每个节点必须先有名字、有类型、有配置。而动态工作流要求「节点在运行时才被实例化」。这个错配不在功能层，在抽象层——所以不是等一个 <code>dynamic_executor</code> 就能解决的。</p>
+      <p>可行路径有三条：单函数里塞一个 DAG 引擎（最快）、生成 YAML 再加载（只适合树）、用 LangGraph 当调度器而 NAT 只当壳（最稳）。</p>
+    </div>
+
+    <h2>先拆词：「动态」有三个层次</h2>
+
+    <p>这三个层次经常被混成一句话，但工程量差一个数量级。你说的「Agent 自动生成工作流」是第三层。</p>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>层次</th><th>含义</th><th>图的拓扑</th><th>NAT 里有吗</th></tr></thead>
+        <tbody>
+          <tr>
+            <td style="white-space:nowrap"><b>L1 动态路由</b></td>
+            <td>图不变，走哪条边由模型决定</td>
+            <td>固定</td>
+            <td>有。<code>router_agent</code> 一次决策；<code>react_agent</code> 每轮决策</td>
+          </tr>
+          <tr>
+            <td style="white-space:nowrap"><b>L2 动态参数</b></td>
+            <td>结构不变，工具选择、循环次数、prompt 内容运行时决定</td>
+            <td>固定</td>
+            <td>有。这正是 Agent 的日常</td>
+          </tr>
+          <tr>
+            <td style="white-space:nowrap"><b>L3 动态拓扑</b></td>
+            <td>节点与边在运行时生成，节点数、并行度、依赖关系都不确定</td>
+            <td><b>运行时生成</b></td>
+            <td><b>没有。</b>YAML 是静态声明</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>很多人拿 <code>react_agent</code> 当「动态工作流」，其实它是 L1/L2：看起来每步都在变，但每一步都是「调一个已注册的工具」，从来没有产生过新的节点。<b>判断标准很简单：执行前你能否画出完整拓扑图？</b>能，就是 L1/L2；不能，才是 L3。</p>
+
+    <h2>你要的东西由四件事组成</h2>
+
+    <p>不管 Claude 那套内部怎么实现，把它工程化之后就是这四层。NAT 只在最底下那一层提供了一半能力。</p>
+
+    <div class="diagram">
+      <div class="layer">
+        <div class="lbox hl">
+          <b>① Planner —— 把自然语言任务变成图</b>
+          <s>输入任务 + 可用角色清单，输出结构化 spec。它是一次（或少数几次）LLM 调用，不是 Agent 循环。</s>
+        </div>
+        <div class="larrow">▼</div>
+        <div class="lbox">
+          <b>② Spec —— 图的可校验中间表示</b>
+          <s>节点 id、角色、依赖、输入映射、输出归属。必须是机器可校验的 JSON，不能是散文式计划。<b>这一层是整个系统的地基。</b></s>
+        </div>
+        <div class="larrow">▼</div>
+        <div class="lbox">
+          <b>③ Scheduler —— 拓扑排序 + 分层并发 + 失败传播</b>
+          <s>算层、同层并发、等齐依赖、跳过失败子树、限流、超时。纯工程，和 LLM 无关，约 150–200 行。</s>
+        </div>
+        <div class="larrow">▼</div>
+        <div class="lbox acc">
+          <b>④ Node Runtime —— 每个节点真的跑一次 Agent</b>
+          <s>本地 LLM 调用 / 已注册函数 / 远程 A2A Agent / MCP 工具。<b>只有这一层是 NAT 擅长的。</b></s>
+        </div>
+      </div>
+      <p class="cap">四层职责：NAT 提供 ④ 的一部分，①②③ 都得自己写</p>
+    </div>
+
+    <h2>NAT 的五种原语，能拼出什么图</h2>
+
+    <p>逐个对照，你会发现缺口是系统性的，不是零星的。</p>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>原语</th><th>串行</th><th>并行</th><th>依赖表达</th><th>运行时改拓扑</th></tr></thead>
+        <tbody>
+          <tr><td><code>sequential_executor</code></td><td>✓ 线性</td><td>✗</td><td>隐式（位置）</td><td>✗ <code>tool_list</code> 写死</td></tr>
+          <tr><td><code>parallel_executor</code></td><td>✗</td><td>✓ 固定扇出</td><td>无（全部同层）</td><td>✗</td></tr>
+          <tr><td><code>router_agent</code></td><td>—</td><td>✗（只走一条）</td><td>无</td><td>✗ <code>branches</code> 写死</td></tr>
+          <tr><td><code>rewoo_agent</code></td><td>✓</td><td>✗</td><td><b>✓ 有</b>（占位符引用前序证据）</td><td>✗ 计划是工具调用序列</td></tr>
+          <tr><td>Agent-as-Tool</td><td>✓ 模型逐轮决定</td><td>✗ 轮次天然串行</td><td>无</td><td>部分（嵌套深度可变）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>三个具体的卡点</h3>
+
+    <p><b>一、并行分支拿不到彼此的产出。</b><code>parallel_executor</code> 把同一份输入发给所有工具，结果<b>按文本块首尾拼接</b>。没有具名输出，也就没法让下游节点「取 A 分支的结论、B 分支的证据」。这直接堵死了汇合节点（join）的语义。</p>
+
+    <p><b>二、没有位置以外的传参方式。</b><code>sequential_executor</code> 是「上一步输出 = 下一步输入」。动态图里上一步有几个下游、每个下游要不同字段，位置传参立刻崩。<code>rewoo_agent</code> 用占位符（官方示例是 <code>#E1</code> 这种形式）绕过了这个问题，它也是 NAT 里唯一有「依赖」概念的地方——但它的计划单元是工具调用，不是子 Agent，而且串行执行。</p>
+
+    <p><b>三、每个节点必须先是个「有名有姓的组件」。</b>YAML 里写 <code>functions: report_writer: {_type: ...}</code>，构建期就得存在。动态图的节点是「第 3 步临时决定要一个财务评审员」，它在构建期不存在。这不是缺一个参数，是声明式配置与运行时实例化的根本冲突。</p>
+
+    <div class="callout warn">
+      <b>所以别在 YAML 层硬凑</b>
+      <p>我见过的一种做法是：用嵌套把 DAG 摊平成树——每个并行段包一个 <code>parallel_executor</code> 函数，再把函数用 <code>sequential_executor</code> 串起来。这确实能跑，但图的深度 = 嵌套层数，而且并行段的结果还是拼成一段文本，下游拿不到结构化字段。图一复杂就退化成「一个巨大的 prompt 拼接现场」。</p>
+    </div>
+
+    <h2>一个具体例子</h2>
+
+    <p>拿竞品调研举例。这个图同时包含串行、三路并行、三路汇合——三种语义都得支持，是最小的完整测试用例。</p>
+
+    <div class="diagram">
+      <div class="svg-scroll only-wide">
+      <svg viewBox="0 0 620 400" role="img" aria-label="七节点 DAG 示意图">
+        <defs>
+          <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#b9c7ac"/>
+          </marker>
+        </defs>
+
+        <rect x="44" y="166" width="530" height="66" rx="10" fill="#f4f9ea" stroke="#cfe6a4" stroke-dasharray="4 3"/>
+        <text x="52" y="161" font-size="10" fill="#7d8a6e" font-family="ui-monospace,monospace">PARALLEL LAYER · 三路独立上下文同时起跑</text>
+
+        <g stroke="#b9c7ac" stroke-width="1.4" fill="none" marker-end="url(#ar)">
+          <path d="M310,64 L310,94"/>
+          <path d="M310,140 C310,160 115,156 115,176"/>
+          <path d="M310,140 L310,176"/>
+          <path d="M310,140 C310,160 505,156 505,176"/>
+          <path d="M115,222 C115,242 310,236 310,252"/>
+          <path d="M310,222 L310,252"/>
+          <path d="M505,222 C505,242 310,236 310,252"/>
+          <path d="M310,298 L310,328"/>
+        </g>
+
+        <g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
+          <g>
+            <rect x="251" y="18" width="118" height="46" rx="8" fill="#fff" stroke="#dbe3d2"/>
+            <text x="310" y="37" text-anchor="middle" font-size="11.5" font-weight="700" fill="#12171c">collect</text>
+            <text x="310" y="53" text-anchor="middle" font-size="9.5" fill="#7a858e">检索资料</text>
+          </g>
+          <g>
+            <rect x="251" y="94" width="118" height="46" rx="8" fill="#fff" stroke="#dbe3d2"/>
+            <text x="310" y="113" text-anchor="middle" font-size="11.5" font-weight="700" fill="#12171c">extract</text>
+            <text x="310" y="129" text-anchor="middle" font-size="9.5" fill="#7a858e">抽取事实</text>
+          </g>
+
+          <g>
+            <rect x="56" y="176" width="118" height="46" rx="8" fill="#eef7dd" stroke="#cfe6a4"/>
+            <text x="115" y="195" text-anchor="middle" font-size="11.5" font-weight="700" fill="#33520a">finance</text>
+            <text x="115" y="211" text-anchor="middle" font-size="9.5" fill="#5e7a35">财务视角</text>
+          </g>
+          <g>
+            <rect x="251" y="176" width="118" height="46" rx="8" fill="#eef7dd" stroke="#cfe6a4"/>
+            <text x="310" y="195" text-anchor="middle" font-size="11.5" font-weight="700" fill="#33520a">tech</text>
+            <text x="310" y="211" text-anchor="middle" font-size="9.5" fill="#5e7a35">技术视角</text>
+          </g>
+          <g>
+            <rect x="446" y="176" width="118" height="46" rx="8" fill="#eef7dd" stroke="#cfe6a4"/>
+            <text x="505" y="195" text-anchor="middle" font-size="11.5" font-weight="700" fill="#33520a">market</text>
+            <text x="505" y="211" text-anchor="middle" font-size="9.5" fill="#5e7a35">市场视角</text>
+          </g>
+
+          <g>
+            <rect x="251" y="252" width="118" height="46" rx="8" fill="#fff" stroke="#b7d489" stroke-width="1.6"/>
+            <text x="310" y="271" text-anchor="middle" font-size="11.5" font-weight="700" fill="#12171c">debate</text>
+            <text x="310" y="287" text-anchor="middle" font-size="9.5" fill="#7a858e">交叉质询（汇合）</text>
+          </g>
+          <g>
+            <rect x="251" y="328" width="118" height="46" rx="8" fill="#101815" stroke="#101815"/>
+            <text x="310" y="347" text-anchor="middle" font-size="11.5" font-weight="700" fill="#dfe9d7">report</text>
+            <text x="310" y="363" text-anchor="middle" font-size="9.5" fill="#9db38a">报告撰写</text>
+          </g>
+        </g>
+
+        <g font-family="ui-monospace,monospace" font-size="9.5" fill="#b3bfa8">
+          <text x="592" y="45">L1</text>
+          <text x="592" y="121">L2</text>
+          <text x="592" y="203">L3</text>
+          <text x="592" y="279">L4</text>
+          <text x="592" y="355">L5</text>
+        </g>
+      </svg>
+      </div>
+      <div class="svg-scroll only-narrow">
+      <svg viewBox="0 0 360 372" role="img" aria-label="七节点 DAG 示意图（窄屏）">
+        <defs>
+          <marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#b9c7ac"/>
+          </marker>
+        </defs>
+
+        <rect x="4" y="152" width="352" height="58" rx="9" fill="#f4f9ea" stroke="#cfe6a4" stroke-dasharray="4 3"/>
+        <text x="8" y="147" font-size="9.5" fill="#7d8a6e">并行层 · 三路同时起跑</text>
+
+        <g stroke="#b9c7ac" stroke-width="1.3" fill="none" marker-end="url(#ar2)">
+          <path d="M180,56 L180,82"/>
+          <path d="M180,124 C180,144 58,142 58,160"/>
+          <path d="M180,124 L180,160"/>
+          <path d="M180,124 C180,144 302,142 302,160"/>
+          <path d="M58,202 C58,222 180,220 180,242"/>
+          <path d="M180,202 L180,242"/>
+          <path d="M302,202 C302,222 180,220 180,242"/>
+          <path d="M180,284 L180,312"/>
+        </g>
+
+        <g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
+          <g>
+            <rect x="132" y="14" width="96" height="42" rx="8" fill="#fff" stroke="#dbe3d2"/>
+            <text x="180" y="32" text-anchor="middle" font-size="11" font-weight="700" fill="#12171c">collect</text>
+            <text x="180" y="47" text-anchor="middle" font-size="9" fill="#7a858e">检索资料</text>
+          </g>
+          <g>
+            <rect x="132" y="82" width="96" height="42" rx="8" fill="#fff" stroke="#dbe3d2"/>
+            <text x="180" y="100" text-anchor="middle" font-size="11" font-weight="700" fill="#12171c">extract</text>
+            <text x="180" y="115" text-anchor="middle" font-size="9" fill="#7a858e">抽取事实</text>
+          </g>
+
+          <g>
+            <rect x="10" y="160" width="96" height="42" rx="8" fill="#eef7dd" stroke="#cfe6a4"/>
+            <text x="58" y="178" text-anchor="middle" font-size="11" font-weight="700" fill="#33520a">finance</text>
+            <text x="58" y="193" text-anchor="middle" font-size="9" fill="#5e7a35">财务视角</text>
+          </g>
+          <g>
+            <rect x="132" y="160" width="96" height="42" rx="8" fill="#eef7dd" stroke="#cfe6a4"/>
+            <text x="180" y="178" text-anchor="middle" font-size="11" font-weight="700" fill="#33520a">tech</text>
+            <text x="180" y="193" text-anchor="middle" font-size="9" fill="#5e7a35">技术视角</text>
+          </g>
+          <g>
+            <rect x="254" y="160" width="96" height="42" rx="8" fill="#eef7dd" stroke="#cfe6a4"/>
+            <text x="302" y="178" text-anchor="middle" font-size="11" font-weight="700" fill="#33520a">market</text>
+            <text x="302" y="193" text-anchor="middle" font-size="9" fill="#5e7a35">市场视角</text>
+          </g>
+
+          <g>
+            <rect x="132" y="242" width="96" height="42" rx="8" fill="#fff" stroke="#b7d489" stroke-width="1.6"/>
+            <text x="180" y="260" text-anchor="middle" font-size="11" font-weight="700" fill="#12171c">debate</text>
+            <text x="180" y="275" text-anchor="middle" font-size="9" fill="#7a858e">质询 · 汇合</text>
+          </g>
+          <g>
+            <rect x="132" y="312" width="96" height="42" rx="8" fill="#101815" stroke="#101815"/>
+            <text x="180" y="330" text-anchor="middle" font-size="11" font-weight="700" fill="#dfe9d7">report</text>
+            <text x="180" y="345" text-anchor="middle" font-size="9" fill="#9db38a">报告撰写</text>
+          </g>
+        </g>
+      </svg>
+      </div>
+      <p class="cap">一个 Planner 生成的 DAG：串行 → 三路并行 → 汇合 → 收尾</p>
+    </div>
+
+    <p>对应的 spec 就是 Planner 该输出的东西。注意 <b><code>needs</code> 是唯一的依赖声明方式</b>，节点之间没有隐含顺序。</p>
+
+<pre data-lang="json">{
+  "task": "为产品 X 做竞品调研",
+  "nodes": [
+    { "id": "collect", "role": "检索工程师", "needs": [] },
+    { "id": "extract", "role": "事实抽取",   "needs": ["collect"] },
+    { "id": "finance", "role": "财务视角",   "needs": ["extract"] },
+    { "id": "tech",    "role": "技术视角",   "needs": ["extract"] },
+    { "id": "market",  "role": "市场视角",   "needs": ["extract"] },
+    { "id": "debate",  "role": "交叉质询",   "needs": ["finance", "tech", "market"] },
+    { "id": "report",  "role": "报告撰写",   "needs": ["debate"] }
+  ],
+  "output": "report"
+}</pre>
+
+    <h2>路径 A：一个函数里塞一个 DAG 引擎</h2>
+
+    <p>NAT 的组件就是「任意 async callable」。所以最直接的做法：把整套调度逻辑写进一个自定义函数，对外它只是一个普通工具。下面三段拼起来就是可用的骨架。</p>
+
+    <h3>① spec 与校验</h3>
+
+<pre data-lang="python">from pydantic import BaseModel, Field, model_validator
+
+class Node(BaseModel):
+    id: str
+    role: str = ""
+    needs: list[str] = Field(default_factory=list)
+
+class Flow(BaseModel):
+    task: str
+    nodes: list[Node]
+    output: str
+
+    @model_validator(mode="after")
+    def validate_graph(self):
+        ids = [n.id for n in self.nodes]
+        if len(ids) != len(set(ids)):
+            raise ValueError("节点 id 重复")
+        for n in self.nodes:
+            if n.id in n.needs:
+                raise ValueError(f"{n.id} 依赖自己")
+            for d in n.needs:
+                if d not in ids:
+                    raise ValueError(f"{n.id} 依赖了不存在的节点 {d}")
+        if self.output not in ids:
+            raise ValueError("output 指向不存在的节点")
+        self.layers()                    # 顺带做环检测
+        return self
+
+    def layers(self) -> list[list[Node]]:
+        """拓扑分层：同层可并发，层间必须等齐。有环直接抛错。"""
+        done, rest, out = set(), {n.id: n for n in self.nodes}, []
+        while rest:
+            ready = [n for n in rest.values() if set(n.needs) &lt;= done]
+            if not ready:
+                raise ValueError(f"存在环，无法排序：{list(rest)}")
+            out.append(ready)
+            for n in ready:
+                done.add(n.id)
+                rest.pop(n.id)
+        return out</pre>
+
+    <h3>② 分层并发执行</h3>
+
+<pre data-lang="python">import asyncio, logging
+
+log = logging.getLogger(__name__)
+
+async def run_flow(flow: Flow, run_node, max_parallel: int = 4) -&gt; dict[str, str]:
+    results: dict[str, str] = {}
+    failed: set[str] = set()
+    sem = asyncio.Semaphore(max_parallel)
+
+    async def one(n: Node):
+        # 依赖里任何一个失败，整棵子树跳过（skip-subtree 策略）
+        if any(d in failed for d in n.needs):
+            raise RuntimeError(f"{n.id} 上游失败，跳过")
+        async with sem:
+            # 具名引用，而不是 sequential 那种位置传参
+            ctx = {d: results[d] for d in n.needs}
+            return n.id, await run_node(n, ctx)
+
+    for layer in flow.layers():
+        # 先全部发起（并发），再按序收集（保证结果顺序稳定）
+        tasks = [asyncio.create_task(one(n)) for n in layer]
+        for n, t in zip(layer, tasks):
+            try:
+                nid, text = await t
+                results[nid] = text
+            except Exception as e:
+                log.warning("node %s failed: %s", n.id, e)
+                failed.add(n.id)
+
+    if flow.output not in results:
+        raise RuntimeError(f"终止节点 {flow.output} 未产出结果")
+    return results</pre>
+
+    <h3>③ 挂到 NAT 上</h3>
+
+<pre data-lang="python">from nat.builder.builder import Builder
+from nat.builder.function_info import FunctionInfo
+from nat.cli.register_workflow import register_function
+from nat.data_models.function import FunctionBaseConfig
+from nat.data_models.component_ref import LLMRef
+
+class DynamicFlowConfig(FunctionBaseConfig, name="dynamic_flow"):
+    planner_llm: str
+    node_llm: str
+    max_nodes: int = 8
+    max_parallel: int = 4
+
+@register_function(config_type=DynamicFlowConfig)
+async def build(config: DynamicFlowConfig, builder: Builder):
+    planner = await builder.get_llm(config.planner_llm, LLMRef)   # 签名按版本核对
+    worker  = await builder.get_llm(config.node_llm, LLMRef)
+
+    async def dynamic_flow(task: str) -&gt; str:
+        raw = await plan(planner, task, config.max_nodes)   # 结构化输出，见下文
+        flow = Flow.model_validate(raw)                     # 校验：环 / 悬空引用 / 超限
+        results = await run_flow(flow, make_runner(worker), config.max_parallel)
+        return results[flow.output]
+
+    yield FunctionInfo.from_fn(
+        dynamic_flow,
+        description="根据任务动态生成多 Agent 依赖图并执行，适用于需要多视角交叉验证的复杂问题。",
+    )</pre>
+
+    <div class="grid c2">
+      <div class="card">
+        <div class="num">得到什么</div>
+        <h4>完全自由</h4>
+        <p>拓扑、并行度、节点角色全部运行时决定。节点可以混装：本地 LLM、<code>builder.get_function()</code> 拿到的已注册函数、A2A 远端 Agent、MCP 工具。失败策略、重试、超时都在你手上。</p>
+      </div>
+      <div class="card">
+        <div class="num">失去什么</div>
+        <h4>NAT 的逐节点视角</h4>
+        <p>在 profiler 看来这是<b>一个匿名函数</b>。<code>standardized_data_all.csv</code> 和甘特图里看不到 7 个节点，只有一次调用。要还原，必须自己按 node 发 OTel span（带上 <code>flow_id / node_id</code>），否则动态图的可观测性比静态图还差。</p>
+      </div>
+    </div>
+
+    <h2>路径 B：让 LLM 生成 YAML，再加载执行</h2>
+
+    <p>把 spec 换成一份 NAT 配置，写到临时目录，用 loader 构建并运行。好处是生成出来的图是「一等公民」——profiler、eval、MCP 发布全都认得每个节点。</p>
+
+    <p>但表达能力受限于前面那张表：<code>sequential_executor</code> 只有线性 <code>tool_list</code>，<code>parallel_executor</code> 只做文本拼接。所以只能用嵌套来模拟：</p>
+
+<pre data-lang="yaml"># 三个视角包成一个并行函数，再和前后串起来
+functions:
+  review_panel:
+    _type: parallel_executor
+    tool_list: [finance_review, tech_review, market_review]
+
+workflow:
+  _type: sequential_executor
+  tool_list: [collect, extract, review_panel, debate, report]</pre>
+
+    <p>这能跑，符合直觉，也保住了观测粒度。<b>代价是三件事</b>：</p>
+
+    <ul>
+      <li><b>只适合树。</b>一旦出现交叉边（比如 finance 的结论要回灌给 tech 的第二次调用），嵌套结构表达不了，只能退化成「把整段文本塞进 prompt」。</li>
+      <li><b>汇合是假的。</b><code>review_panel</code> 的输出是三个文本块拼接，下游 <code>debate</code> 拿到的是一个字符串，不是三个可寻址的字段。要做结构化汇合，得在并行段外面再套一个解析函数。</li>
+      <li><b>错误反馈太晚。</b>LLM 生成的 YAML 字段拼错、<code>_type</code> 不存在、引用不存在的函数，都要等到构建期才报。而路径 A 的 Pydantic 校验能在第一次 LLM 调用返回时就拦住。</li>
+    </ul>
+
+    <p>还有一点：这条路要求你在运行时调用 NAT 的配置加载与构建入口。官方有 loader 一类的编程接口，但<b>具体模块路径与函数签名请以你装的版本为准</b>，不要照抄。更稳的兜底是生成文件后 <code>subprocess</code> 调 <code>nat run</code>——丑陋但不会因为内部 API 变更而失效。</p>
+
+    <h2>路径 C：LangGraph 当调度器，NAT 只当壳</h2>
+
+    <p>这是我最推荐的。原因很具体：<b>LangGraph 的 state channel + reducer，天生就是 DAG 的正确抽象</b>，而 NAT 的 <code>parallel_executor</code> 用「拼接文本」回避了这个问题。</p>
+
+    <p>同一层的节点会被并发执行；一个节点有多条入边时，它会等所有上游完成——<b>汇合语义是免费的</b>。这正好是你缺的那块。</p>
+
+<pre data-lang="python">import operator
+from typing import Annotated, TypedDict
+from langgraph.graph import StateGraph, START, END
+
+def merge(a: dict, b: dict) -&gt; dict:
+    """并行节点写不同 key 时安全合并；同 key 冲突可以在这里显式抛错。"""
+    dup = set(a) &amp; set(b)
+    if dup:
+        raise ValueError(f"并行写冲突：{dup}")
+    return {**a, **b}
+
+class S(TypedDict):
+    task: str
+    out: Annotated[dict[str, str], merge]
+
+def compile_flow(flow: Flow, run_node):
+    g = StateGraph(S)
+
+    for n in flow.nodes:
+        async def fn(state: S, _n=n):
+            ctx = {d: state["out"][d] for d in _n.needs}     # 具名依赖
+            return {"out": {_n.id: await run_node(_n, ctx)}}
+        g.add_node(n.id, fn)
+
+    for n in flow.nodes:
+        if not n.needs:
+            g.add_edge(START, n.id)
+        for d in n.needs:
+            g.add_edge(d, n.id)          # 多条入边 = 自动等待汇合
+
+    g.add_edge(flow.output, END)
+    return g.compile()</pre>
+
+    <p>三个额外收益，都是你搭平台会用到的：</p>
+
+    <ul>
+      <li><b><code>Send</code> 做运行时扇出。</b>边函数返回 <code>[Send("worker", {...}), ...]</code> 就能按数据条数动态开分支。注意它只让「扇出」动态，节点类型仍需预先声明。</li>
+      <li><b><code>interrupt()</code> + checkpointer。</b>执行前把图渲染给人看、点确认，失败后从断点续跑。这个能力自己写要花很久。</li>
+      <li><b>真正的动态拓扑靠子图。</b>在某个节点内部 <code>build + compile + ainvoke</code> 一张新图，就绕过了「节点必须预先声明」的限制。代价是子图的追踪要自己接上。</li>
+    </ul>
+
+    <p>接到 NAT 上有两条路：用 <code>langgraph_wrapper</code> 包（见 <b>13-langgraph</b> demo，<code>dependencies</code> 指向返回编译图的工厂函数）；或者干脆像路径 A 那样写一个自定义函数，内部调 LangGraph。后者更灵活，因为 spec 可以直接当入参传进去。</p>
+
+    <h2>三条路怎么选</h2>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>维度</th><th>A · 自建引擎</th><th>B · 生成 YAML</th><th>C · LangGraph</th></tr></thead>
+        <tbody>
+          <tr><td>任意 DAG</td><td>✓</td><td>✗ 仅树</td><td>✓</td></tr>
+          <tr><td>并行汇合</td><td>✓ 自己实现</td><td>✗ 只能拼接</td><td>✓ 原生</td></tr>
+          <tr><td>工程量</td><td>中（150–250 行）</td><td>低，但每加一种图就加一层嵌套</td><td>中（学 LangGraph 语义）</td></tr>
+          <tr><td>NAT 观测粒度</td><td>只有外层一个 span</td><td><b>节点级原生</b></td><td>节点级（需接 tracing）</td></tr>
+          <tr><td>断点续跑 / HITL</td><td>自己写</td><td>无</td><td>✓ 内建</td></tr>
+          <tr><td>受 NAT 弃用影响</td><td>小（只是壳）</td><td><b>大</b>（深度绑定 YAML）</td><td>小</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>一句话取舍：<b>图简单且必须用 NAT 的评测与发布能力 → B；图复杂、要上平台 → C；只想两天内看到东西 → A，之后按需迁到 C。</b></p>
+
+    <h2>真正的难点不在生成图</h2>
+
+    <p>这部分比上面所有框架选择都重要。图谁都能生成，跑得对不对是另一回事。</p>
+
+    <div class="grid c2">
+      <div class="card">
+        <div class="num">01</div>
+        <h4>Planner 的失败模式很单调</h4>
+        <p>不是「想法不对」，而是三类机械错误：引用了不存在的上游、写出了环、节点数爆炸。所以别指望 prompt 调优，要用 schema 约束 + 校验器兜底。<b>校验器比 prompt 重要十倍。</b></p>
+      </div>
+      <div class="card">
+        <div class="num">02</div>
+        <h4>必须有硬上限</h4>
+        <p>8 个节点、每个节点 2 次 LLM 调用，就是 16 次。加一轮交叉质询轻松破 30。执行前先估算 token，超预算就砍节点或降模型档位，不要等账单。</p>
+      </div>
+      <div class="card">
+        <div class="num">03</div>
+        <h4>数据契约要显式</h4>
+        <p>节点间传的是长文本还是结构化字段？建议：节点输出 <code>{summary, evidence, raw}</code> 三段，下游按需取。全传长文本，上下文会在三跳之后爆掉。</p>
+      </div>
+      <div class="card">
+        <div class="num">04</div>
+        <h4>并行写冲突要报错，不能静默覆盖</h4>
+        <p>三个分支都写 <code>out["conclusion"]</code>，谁赢？默认应该是<b>抛错</b>，让人显式用 reducer 合并。静默取最后一个，是最难查的一类 bug。</p>
+      </div>
+      <div class="card">
+        <div class="num">05</div>
+        <h4>失败传播策略要选一个</h4>
+        <p>fail-fast 快但浪费已完成的工作；skip-subtree 稳但可能产出残缺报告；partial 最友好但需要下游能处理缺失。默认选 skip-subtree + 在结果里打标「缺哪一路」。</p>
+      </div>
+      <div class="card">
+        <div class="num">06</div>
+        <h4>可观测要按 node 埋点</h4>
+        <p>动态图在传统 profiler 里是一坨。每个节点发一个 span，带 <code>flow_id / node_id / attempt / model</code>，否则出问题时你连是哪个节点慢都说不出来。</p>
+      </div>
+      <div class="card">
+        <div class="num">07</div>
+        <h4>spec 必须落盘</h4>
+        <p>同一句话两次运行会生成不同的图。想复现就得存 spec + planner 模型名 + prompt 版本。NAT eval 存三份 config 快照是同一个思路，动态图要存的是 spec。</p>
+      </div>
+      <div class="card">
+        <div class="num">08</div>
+        <h4>执行前让人看一眼</h4>
+        <p>把 spec 渲染成缩进列表（哪怕不是图），点确认再跑。这是最便宜的质量闸门，比任何自动校验都有效——人一眼就能看出「为什么这里要查财务数据」。</p>
+      </div>
+    </div>
+
+    <h2>如果是我，会怎么落地</h2>
+
+    <p>按两周一个循环拆，每步都有可验收的东西：</p>
+
+    <ol>
+      <li><b>第一步（不接 LLM 规划器）。</b>定 spec 的 Pydantic 模型，手写三个图跑通：纯串行、纯并行、带汇合。<b>验收标准是四种语义都对</b>——串行传参、并行并发、汇合等齐、上游失败跳过子树。这一步做完，调度器就定型了，后面换框架也只是换实现。</li>
+      <li><b>第二步（接规划器）。</b>结构化输出 + 一个 few-shot 样例图 + 三个校验（环、悬空引用、节点上限）。同时把「执行前预览」加上，先看 spec 再跑。</li>
+      <li><b>第三步（拆执行器）。</b>节点执行做成可插拔：本地 LLM / 已注册函数 / A2A 远端 Agent / MCP 工具。到这一步，NAT 在你系统里的角色就清楚了——<b>它是节点能力的注册表，不是图的宿主</b>。</li>
+    </ol>
+
+    <div class="callout danger">
+      <b>一个前提别忽略</b>
+      <p>这套工具包 2026-10 已弃用、年底 EOL，而且 Agent 编排这一层没有直接继承者（Relay / Helix / Fabric 分别接走可观测、CLI、执行接口）。所以：<strong>可以借它的组件抽象和配置思路，但不要把平台的图调度压在它的 YAML 上。</strong>路径 B 受影响最大，路径 A / C 只把它当壳，迁移成本可控。</p>
+    </div>
+
+    <p>最后回到你的原问题。你要的其实不是 NAT 的某个 feature，而是<b>一个两百行的调度器加一套 spec</b>；NAT 能给的是节点侧的现成能力（LLM provider、MCP/A2A、评测、追踪），给不了图侧的自由。认清这条分界线，选型就不会纠结了。</p>
+
+    <h2>本篇要点</h2>
+    <ul>
+      <li>「动态」有三层，只有 L3 动态拓扑是你要的。判断标准：执行前能否画出完整拓扑。</li>
+      <li>NAT 的编排原语拓扑在编译期固定，<code>parallel_executor</code> 只拼文本、<code>sequential</code> 只按位置传参，拼不出带汇合的 DAG。</li>
+      <li>三条路：自定义函数内嵌调度器（灵活、丢观测）、生成 YAML（保住观测、只适合树）、LangGraph（推荐，reducer 是 DAG 的正确抽象）。</li>
+      <li>真正的工程量在 spec 校验、数据契约、并发写冲突、失败传播、按节点埋点——不在「让模型画出图」。</li>
+      <li>把 NAT 定位成节点注册表 + 观测出口，而不是图的宿主。它已经 EOL 了。</li>
+    </ul>
+
+  </article>
+
+  <nav class="pager" id="pager"></nav>
+  <div class="foot"><span>专题 15 · 动态工作流分析</span><span>基于 v1.9 能力边界 + 工程判断</span></div>
+</div>
+</main>
+
+<script src="assets/nav.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>
